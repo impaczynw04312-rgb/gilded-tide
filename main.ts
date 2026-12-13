@@ -1,3 +1,10 @@
+// Gilded Tide — a golden-hour fishing game built for make.fun's best-fishing-game contest.
+// The loop is cast, wait for the bite, then work the tension-reel minigame to land the fish
+// without snapping the line. It ships 24 species across 4 fishing spots, a timed derby mode
+// for score-chasing, and a catch journal that records what you have landed and where. This
+// entrypoint hands the static game/ folder in: it copies game/ and screenshots/ to the output
+// directory and writes dossier.json for the judge, exactly as the kit below describes.
+//
 // A working best-game-01 entry (Node 22, standard library only): the game is this directory's
 // game/ folder, plain static files a desktop browser loads offline (game/index.html and its ES
 // modules, no library and no network request), and the program hands it in. It copies game/ and
@@ -19,6 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
 import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTES, INDEX_HTML_MAX_BYTES, type DossierCaps } from './vendor/makefun-game.ts';
 
+const GAME_TITLE = 'Gilded Tide';
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
@@ -43,6 +51,7 @@ try {
     join(out, 'dossier.json'),
     buildDossier(out, caps),
   );
+  console.log(`${GAME_TITLE}: dossier written to ${join(out, 'dossier.json')}`);
 } catch (err) {
   if (!(err instanceof DossierError)) throw err;
   // buildDossier stops at its first refusal; print every one, each path with the cap it is over, and exit 1. The
