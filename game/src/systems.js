@@ -2,7 +2,7 @@
 export const RODS = [
   { name: 'Bamboo Rod', price: 0, power: 1.0, control: 1.0, color: '#8a5a30', note: 'Grandma-approved.' },
   { name: 'Cedar Rod', price: 250, power: 1.18, control: 1.15, color: '#a05a2c', note: '+cast range, steadier tension' },
-  { name: 'Carbon Rod', price: 750, power: 1.36, control: 1.32, color: '#274156', note: 'Feather-light, surge-proof grip' },
+  { name: 'Carbon Rod', price: 750, power: 1.36, control: 1.32, color: '#274156', note: 'Feather-light surge grip' },
   { name: 'Gilded Rod', price: 1800, power: 1.55, control: 1.55, color: '#d99a06', note: 'The tide itself approves' },
 ];
 export const BAITS = [
@@ -49,6 +49,10 @@ export const ACHIEVEMENTS = [
   { id: 'derby', name: 'Derby Champion', desc: 'Win a timed derby', icon: '🏁' },
   { id: 'boss', name: 'Leviathan Slayer', desc: 'Land the Gilded Leviathan', icon: '🐉' },
   { id: 'explorer', name: 'Four Waters', desc: 'Unlock every spot', icon: '🗺' },
+  { id: 'galley', name: 'Harbour Chef', desc: 'Cook your first galley dish', icon: '🍳' },
+  { id: 'tank12', name: 'Tidepool Keeper', desc: 'House 12 species in the aquarium', icon: '🪸' },
+  { id: 'festival', name: 'Festival Star', desc: 'Serve the Festival Platter', icon: '🎆' },
+  { id: 'stylist', name: 'Sharp Angler', desc: 'Restyle your outfit in the shop', icon: '🧣' },
 ];
 
 export const DERBY_RIVALS = [
@@ -57,6 +61,39 @@ export const DERBY_RIVALS = [
   { name: 'Pip', icon: '🐥', pace: 0.55 },
   { name: 'Captain Rue', icon: '🦜', pace: 1.0 },
   { name: 'Suki', icon: '🦊', pace: 0.78 },
+];
+
+// Galley recipes: cook caught fish (pantry counts by rarity tier) for timed buffs.
+export const RECIPES = [
+  { id: 'skewer', name: 'Sun Skewer', icon: '🍢', need: [3, 0, 0, 0, 0], buff: 'bite', secs: 90,
+    desc: 'Bites 60% faster · 90s' },
+  { id: 'sashimi', name: 'Reef Sashimi', icon: '🍣', need: [0, 2, 0, 0, 0], buff: 'luck', secs: 120,
+    desc: 'Rare-fish luck up · 120s' },
+  { id: 'chowder', name: 'Harbour Chowder', icon: '🍲', need: [2, 0, 1, 0, 0], buff: 'control', secs: 120,
+    desc: 'Tension control +45% · 120s' },
+  { id: 'paella', name: 'Golden Paella', icon: '🥘', need: [0, 0, 0, 1, 0], buff: 'coins', secs: 150,
+    desc: 'Catch coins ×1.5 · 150s' },
+  { id: 'platter', name: 'Festival Platter', icon: '🎆', need: [1, 1, 1, 0, 0], buff: 'festival', secs: 120,
+    desc: 'Luck+bites+coins, fireworks!' },
+  { id: 'feast', name: 'Leviathan Feast', icon: '👑', need: [0, 0, 0, 0, 1], buff: 'legend', secs: 0,
+    desc: 'Legend meter +55 at once' },
+];
+
+// Angler outfit palettes (hat / coat / scarf), cycled in the shop.
+export const HATS = [
+  { name: 'Harbour Gold', color: '#f2b705' }, { name: 'Coral Red', color: '#e63946' },
+  { name: 'Lagoon Teal', color: '#12b5a5' }, { name: 'Violet Dusk', color: '#7c3aed' },
+  { name: 'Shell Pink', color: '#ff9db0' },
+];
+export const COATS = [
+  { name: 'Tide Teal', color: '#0e7c86' }, { name: 'Sunset Coral', color: '#ff7a59' },
+  { name: 'Deep Navy', color: '#274156' }, { name: 'Kelp Green', color: '#1f9d63' },
+  { name: 'Plum', color: '#9b4dca' },
+];
+export const SCARVES = [
+  { name: 'Ember', color: '#ff7a59' }, { name: 'Gold', color: '#ffd34d' },
+  { name: 'Sky', color: '#7fe0f2' }, { name: 'Rose', color: '#ff5d8f' },
+  { name: 'Mint', color: '#7cfc9b' },
 ];
 
 export function dayRating(score) {
