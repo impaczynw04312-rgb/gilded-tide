@@ -224,6 +224,43 @@ function underwater(ctx, spot, spotIdx, t) {
   }
 }
 
+// Harbour Festival dressing: bunting swags, paper lanterns and pennant poles
+// strung over every spot, swaying gently. Pure decoration, always on.
+const FEST = ['#e63946', '#ffd34d', '#12b5a5', '#ff7a59', '#7c3aed', '#37c978', '#ff5d8f'];
+export function drawFestival(ctx, t) {
+  for (let s = 0; s < 3; s += 1) {
+    const x0 = -30 + s * 460; const x1 = x0 + 500;
+    const y0 = 66 + (s % 2) * 14; const sag = 52;
+    ctx.strokeStyle = 'rgba(90,60,30,0.75)'; ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.moveTo(x0, y0);
+    ctx.quadraticCurveTo((x0 + x1) / 2, y0 + sag * 2, x1, y0); ctx.stroke();
+    for (let i = 1; i < 13; i += 1) {
+      const f = i / 13;
+      const x = x0 + (x1 - x0) * f;
+      const y = y0 + sag * 2 * f * (1 - f) * 2 * 0.5 + Math.sin(t * 2.4 + i * 1.3 + s * 4) * 2.5;
+      ctx.fillStyle = FEST[(i + s * 3) % FEST.length];
+      ctx.beginPath();
+      ctx.moveTo(x - 13, y); ctx.lineTo(x + 13, y);
+      ctx.lineTo(x + Math.sin(t * 3 + i) * 3, y + 30);
+      ctx.closePath(); ctx.fill();
+    }
+    // a glowing lantern at each swag's low point
+    const lx = (x0 + x1) / 2; const ly = y0 + sag + 16 + Math.sin(t * 2 + s * 2) * 3;
+    ctx.strokeStyle = 'rgba(90,60,30,0.8)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(lx, ly - 22); ctx.lineTo(lx, ly - 10); ctx.stroke();
+    const glow = ctx.createRadialGradient(lx, ly, 2, lx, ly, 34);
+    glow.addColorStop(0, 'rgba(255,220,120,0.85)'); glow.addColorStop(1, 'rgba(255,220,120,0)');
+    ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(lx, ly, 34, 0, TAU); ctx.fill();
+    ctx.fillStyle = FEST[s * 2 % FEST.length];
+    ctx.beginPath(); ctx.ellipse(lx, ly, 15, 12, 0, 0, TAU); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.65)'; ctx.lineWidth = 1.6;
+    for (const dx of [-8, 0, 8]) {
+      ctx.beginPath(); ctx.ellipse(lx + dx * 0.4, ly, Math.max(2, 15 - Math.abs(dx) * 1.1), 12, 0, 0, TAU); ctx.stroke();
+    }
+    ctx.fillStyle = '#ffd34d'; ctx.fillRect(lx - 2, ly + 12, 4, 9);
+  }
+}
+
 export function drawScene(ctx, spotIdx, t, weatherId, minutes) {
   const spot = SPOTS[spotIdx];
   const d = decor[spotIdx];
@@ -254,6 +291,7 @@ export function drawScene(ctx, spotIdx, t, weatherId, minutes) {
   }
   hills(ctx, spot, t);
   landmark(ctx, spotIdx, t);
+  drawFestival(ctx, t);
   // birds
   ctx.strokeStyle = 'rgba(20,60,80,0.75)';
   ctx.lineWidth = 2.4; ctx.lineCap = 'round';
@@ -334,7 +372,10 @@ export function drawScene(ctx, spotIdx, t, weatherId, minutes) {
 }
 
 // The dock, tackle clutter and the fisher. Returns the rod tip position.
-export function drawDockAndFisher(ctx, t, rodAngle, bend, reeling, rodColor) {
+export function drawDockAndFisher(ctx, t, rodAngle, bend, reeling, rodColor, outfit = {}) {
+  const coatC = outfit.coat || '#0e7c86';
+  const scarfC = outfit.scarf || '#ff7a59';
+  const hatC = outfit.hat || '#f2b705';
   // posts
   ctx.fillStyle = '#7a5230';
   for (const x of [36, 128, 220, 292]) ctx.fillRect(x, 322, 15, 210);
@@ -381,7 +422,7 @@ export function drawDockAndFisher(ctx, t, rodAngle, bend, reeling, rodColor) {
   ctx.fillRect(fx - 26, fy - 9, 24, 9);
   ctx.fillRect(fx + 8, fy - 9, 26, 9);
   // coat
-  ctx.fillStyle = '#0e7c86';
+  ctx.fillStyle = coatC;
   ctx.beginPath();
   ctx.moveTo(fx - 20, fy - 46);
   ctx.quadraticCurveTo(fx - 24, fy - 104 + bob, fx - 6, fy - 112 + bob);
@@ -391,7 +432,7 @@ export function drawDockAndFisher(ctx, t, rodAngle, bend, reeling, rodColor) {
   ctx.fillStyle = '#ffd34d';
   ctx.fillRect(fx - 20, fy - 52, 43, 7);
   // scarf
-  ctx.fillStyle = '#ff7a59';
+  ctx.fillStyle = scarfC;
   ctx.beginPath(); ctx.ellipse(fx + 5, fy - 110 + bob, 17, 8, 0.2, 0, TAU); ctx.fill();
   ctx.beginPath();
   ctx.moveTo(fx - 8, fy - 106 + bob);
@@ -407,13 +448,13 @@ export function drawDockAndFisher(ctx, t, rodAngle, bend, reeling, rodColor) {
   ctx.beginPath(); ctx.arc(fx + 14, fy - 120 + bob, 6, 0.2, 1.7); ctx.stroke();
   ctx.fillStyle = 'rgba(255,120,110,0.55)';
   ctx.beginPath(); ctx.arc(fx + 8, fy - 121 + bob, 5, 0, TAU); ctx.fill();
-  ctx.fillStyle = '#f2b705';
+  ctx.fillStyle = hatC;
   ctx.beginPath(); ctx.ellipse(fx + 6, fy - 141 + bob, 30, 8, -0.08, 0, TAU); ctx.fill();
   ctx.beginPath(); ctx.arc(fx + 6, fy - 143 + bob, 17, Math.PI, 0); ctx.fill();
   ctx.fillStyle = '#e63946'; ctx.fillRect(fx - 11, fy - 147 + bob, 34, 6);
   // arms to the rod grip
   const gripX = fx + 34; const gripY = fy - 88 + bob;
-  ctx.strokeStyle = '#0a5f68'; ctx.lineWidth = 10;
+  ctx.strokeStyle = coatC; ctx.lineWidth = 10;
   ctx.beginPath(); ctx.moveTo(fx + 12, fy - 100 + bob); ctx.lineTo(gripX, gripY); ctx.stroke();
   const reelArm = reeling ? Math.sin(t * 16) * 7 : 0;
   ctx.beginPath(); ctx.moveTo(fx + 8, fy - 92 + bob); ctx.lineTo(gripX - 4, gripY + 16 + reelArm); ctx.stroke();
