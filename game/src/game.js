@@ -1,11 +1,14 @@
 // Gilded Tide — a bright little fishing game.
 // Cast with aim + power, read the nibbles, hook on the bite, then reel inside
 // the safe tension zone while the fish surges. Four spots, 24 species, a tackle
-// shop, harbour contracts, a timed derby, and one very golden legend.
+// shop with outfit customisation, harbour contracts, a timed derby with a live
+// rival ticker, a tidepool aquarium housing every species you land, a galley
+// that cooks your catch into timed buffs, festival bunting and fireworks over
+// the harbour, legendary-encounter staging, and one very golden legend.
 import { makeRng, clamp, lerp, fmt, clockLabel, roundRect, panel, text, TAU } from './util.js';
 import { SPECIES, BOSS, RARITY, rollSpecies, rollWeight, catchValue, drawFish, speciesById } from './fish.js';
 import { SPOTS, WEATHERS, WATER_Y, W, H, drawScene, drawDockAndFisher } from './world.js';
-import { RODS, BAITS, LINES, ACHIEVEMENTS, DERBY_RIVALS, makeQuest, dayRating } from './systems.js';
+import { RODS, BAITS, LINES, ACHIEVEMENTS, DERBY_RIVALS, RECIPES, HATS, COATS, SCARVES, makeQuest, dayRating } from './systems.js';
 import { sfx, setMuted, isMuted } from './audio.js';
 
 const params = new URLSearchParams(location.search);
@@ -32,6 +35,7 @@ function freshSave() {
   return {
     coins: 140, rod: 0, bait: 0, line: 0, unlocked: [true, false, false, false],
     journal: {}, achievements: [], totalCaught: 0, bestDay: 0, muted: false, days: 1,
+    pantry: [0, 0, 0, 0, 0], cooked: 0, outfit: { hat: 0, coat: 0, scarf: 0 },
   };
 }
 let save = freshSave();
@@ -57,10 +61,12 @@ const G = {
   quests: [makeQuest(rng), makeQuest(rng), makeQuest(rng)],
   log: [], toasts: [], particles: [], floaters: [], buttons: [],
   derby: null, derbyResult: null, summary: null, banner: null,
+  buffs: {}, ticker: [], fireworks: [], journalSel: null,
   ambient: [], mouse: { x: 800, y: 300, down: false }, keys: {},
   reelClick: 0, message: '', messageTimer: 0, casts: 0,
 };
 window.__game = G;
+window.__save = save;
 
 function say(msg) { G.message = msg; G.messageTimer = 3.2; statusEl.textContent = msg; }
 function toast(title, sub, color = '#e08a00') {
@@ -84,13 +90,47 @@ function splash(x, big = false) {
   burst(x, WATER_Y + 4, big ? 42 : 20, ['#ffffff', '#bdf3ff', '#7fe0f2'], big ? 240 : 150);
   sfx.splash(big);
 }
+const FW_COLORS = ['#ffd34d', '#ff5d8f', '#7fe0f2', '#7cfc9b', '#ff8c1a', '#c084fc'];
+function launchFireworks(n = 3) {
+  for (let i = 0; i < n; i += 1) {
+    const cx = 420 + rng() * 760; const cy = 96 + rng() * 130;
+    const color = FW_COLORS[Math.floor(rng() * FW_COLORS.length)];
+    for (let j = 0; j < 42; j += 1) {
+      const a = (j / 42) * TAU + rng() * 0.14;
+      const v = 95 + rng() * 130;
+      G.fireworks.push({
+        x: cx, y: cy, vx: Math.cos(a) * v, vy: Math.sin(a) * v,
+        ttl: 0.9 + rng() * 0.9, max: 1.8, color, r: 3.2 + rng() * 2.6,
+      });
+    }
+  }
+}
+function canCook(r) { return r.need.every((n, i) => (save.pantry[i] || 0) >= n); }
+function cook(r) {
+  if (!canCook(r)) { say('Not enough fish in the pantry for that dish.'); return; }
+  r.need.forEach((n, i) => { save.pantry[i] -= n; });
+  save.cooked += 1;
+  if (r.buff === 'legend') {
+    G.legendMeter = clamp(G.legendMeter + 55, 0, 100);
+    launchFireworks(4);
+  } else {
+    G.buffs[r.buff] = Math.max(G.buffs[r.buff] || 0, r.secs);
+    if (r.buff === 'festival') { launchFireworks(5); award('festival'); }
+  }
+  award('galley');
+  toast(`${r.icon} ${r.name} served!`, r.desc, '#e08a00');
+  sfx.fanfare(2);
+  persist();
+}
 function rod() { return RODS[save.rod]; }
 function bait() { return BAITS[save.bait]; }
 function lineGear() { return LINES[save.line]; }
 function weather() { return WEATHERS[G.weather]; }
 function goldenTime() { return G.minutes < 500 || G.minutes > 990; }
+function buffOn(id) { return (G.buffs[id] || 0) > 0; }
 function luck() {
   return bait().luck + weather().luck + (goldenTime() ? 0.22 : 0)
+    + (buffOn('luck') ? 0.38 : 0) + (buffOn('festival') ? 0.22 : 0)
     + (G.bobber && G.bobber.x > 920 ? 0.18 : G.bobber && G.bobber.x > 640 ? 0.08 : 0)
     + (G.lureDepth > 190 ? 0.14 : 0);
 }
@@ -134,7 +174,7 @@ function checkAchievements(catchInfo) {
     if (catchInfo.perfect) award('perfect');
   }
   if (G.bestCombo >= 5) award('combo5');
-  if (journalCount() >= 12) award('album12');
+  if (journalCount() >= 12) { award('album12'); award('tank12'); }
   if (journalCount() >= 24) award('album24');
   if (save.coins >= 2000) award('rich');
   if (save.unlocked.every(Boolean)) award('explorer');
@@ -204,12 +244,16 @@ function armBite() {
     ? { sp: BOSS, kg: rollWeight(BOSS, rng), boss: true }
     : { sp: rollSpecies(G.spot, luck(), rng), kg: 0, boss: false };
   if (!G.pending.boss) G.pending.kg = rollWeight(G.pending.sp, rng);
-  const rate = bait().bite * weather().bite * (goldenTime() ? 1.2 : 1);
+  const rate = bait().bite * weather().bite * (goldenTime() ? 1.2 : 1)
+    * (buffOn('bite') ? 1.6 : 1) * (buffOn('festival') ? 1.3 : 1);
   G.biteTimer = (2.2 + rng() * 4.2) / rate;
   G.nibbleAt = [0.45, 0.75].map((f) => G.biteTimer * f);
   G.nibbleIdx = 0;
   if (bossReady) {
     G.banner = { title: '✦ THE GILDED LEVIATHAN STIRS ✦', sub: 'Something enormous is circling your lure…', ttl: 3 };
+    launchFireworks(2);
+  } else if (G.pending.sp.rarity >= 4) {
+    G.banner = { title: `★ LEGENDARY — ${G.pending.sp.name.toUpperCase()} ★`, sub: 'A living legend is circling your lure. Steady hands!', ttl: 2.6 };
   }
 }
 function startBite() {
@@ -263,12 +307,18 @@ function endFight(caught) {
   }
   G.combo += 1;
   G.bestCombo = Math.max(G.bestCombo, G.combo);
-  const value = catchValue(f.sp, f.kg, G.combo);
+  const value = Math.round(catchValue(f.sp, f.kg, G.combo)
+    * (buffOn('coins') ? 1.5 : 1) * (buffOn('festival') ? 1.25 : 1));
   const isNew = !save.journal[f.sp.id];
   const entry = save.journal[f.sp.id] || { n: 0, best: 0 };
   entry.n += 1;
   entry.best = Math.max(entry.best, f.kg);
   save.journal[f.sp.id] = entry;
+  save.pantry[f.sp.rarity] = (save.pantry[f.sp.rarity] || 0) + 1;
+  if (isNew && f.sp.id !== BOSS.id) {
+    toast(`🪸 New aquarium resident: ${f.sp.name}`, 'It now swims in your tidepool tank [A]', '#0e7c86');
+  }
+  if (f.sp.rarity >= 3 || f.kg >= 10) launchFireworks(f.boss ? 6 : 3);
   save.coins += value;
   save.totalCaught += 1;
   G.dayCaught += 1;
@@ -319,7 +369,7 @@ function endDerby() {
   save.coins += prize;
   G.dayCoins += prize;
   G.score += prize;
-  if (place === 1) award('derby');
+  if (place === 1) { award('derby'); launchFireworks(6); }
   G.derbyResult = { rows, place, prize };
   G.derby = null;
   G.panel = 'derbyResult';
@@ -391,6 +441,14 @@ function update(dt) {
   G.particles = G.particles.filter((p) => p.ttl > 0);
   for (const f of G.floaters) { f.ttl -= dt; f.y -= 34 * dt; }
   G.floaters = G.floaters.filter((f) => f.ttl > 0);
+  for (const id of Object.keys(G.buffs)) {
+    G.buffs[id] -= dt;
+    if (G.buffs[id] <= 0) delete G.buffs[id];
+  }
+  for (const p of G.fireworks) {
+    p.ttl -= dt; p.vy += 130 * dt; p.vx *= (1 - dt * 0.7); p.x += p.vx * dt; p.y += p.vy * dt;
+  }
+  G.fireworks = G.fireworks.filter((p) => p.ttl > 0);
   for (const a of G.ambient) {
     a.x += a.dir * a.speed * dt;
     if (a.x > 1260) { a.x = 1260; a.dir = -1; }
@@ -412,7 +470,14 @@ function update(dt) {
   if (G.derby) {
     G.derby.timeLeft -= dt;
     for (const r of G.derby.rivals) {
-      if (rng() < dt * 0.16 * r.pace) r.kg += 0.4 + rng() * 2.6 * r.pace;
+      if (rng() < dt * 0.16 * r.pace) {
+        const gain = 0.4 + rng() * 2.6 * r.pace;
+        r.kg += gain;
+        const pool = SPECIES.filter((sp) => sp.spot === G.spot);
+        const sp = pool[Math.floor(rng() * pool.length)];
+        G.ticker.unshift(`${r.icon} ${r.name} landed a ${sp.name} · +${gain.toFixed(1)} kg`);
+        G.ticker = G.ticker.slice(0, 4);
+      }
     }
     if (G.derby.timeLeft <= 0) { endDerby(); return; }
   }
@@ -475,7 +540,7 @@ function updateFight(dt) {
   }
   const surgeFactor = f.surging > 0 ? 1.9 : 1;
   if (hold) {
-    f.tension += (30 + f.sp.str * 17) * surgeFactor / rod().control * dt * (leanPull ? 1.3 : 1);
+    f.tension += (30 + f.sp.str * 17) * surgeFactor / (rod().control * (buffOn('control') ? 1.45 : 1)) * dt * (leanPull ? 1.3 : 1);
     const inGreen = f.tension >= 32 && f.tension <= 78;
     const reelRate = (46 + rod().power * 30) * (inGreen ? 1.45 : 0.8) * (leanPull ? 1.25 : 1)
       / (0.75 + f.sp.str * 0.45);
@@ -568,6 +633,8 @@ addEventListener('keydown', (e) => {
     return;
   }
   if (k === 'KeyJ') { G.panel = 'journal'; return; }
+  if (k === 'KeyA' && G.phase === 'aim') { G.panel = 'aquarium'; return; }
+  if (k === 'KeyC') { G.panel = 'galley'; return; }
   if (k === 'KeyB') { G.panel = 'shop'; return; }
   if (k === 'KeyG') { G.panel = 'map'; return; }
   if (k === 'KeyT') { startDerby(); return; }
@@ -600,13 +667,13 @@ function button(x, y, w, h, label, action, opts = {}) {
     opts.disabled ? '#5a6b74' : (opts.color || '#083b4c'), 'center', 800);
   if (!opts.disabled) G.buttons.push({ x, y, w, h, action });
 }
-function chip(x, y, label, fill = 'rgba(8,59,76,0.72)', color = '#ffffff', size = 15) {
+function chip(x, y, label, fill = 'rgba(8,59,76,0.72)', color = '#ffffff', size = 15, h = 30) {
   ctx.font = `800 ${size}px "Trebuchet MS", system-ui, sans-serif`;
   const w = ctx.measureText(label).width + 24;
-  roundRect(ctx, x, y, w, 30, 15);
+  roundRect(ctx, x, y, w, h, h / 2);
   ctx.fillStyle = fill;
   ctx.fill();
-  text(ctx, label, x + w / 2, y + 16, size, color, 'center', 800);
+  text(ctx, label, x + w / 2, y + h / 2 + 1, size, color, 'center', 800);
   return w;
 }
 function bar(x, y, w, h, frac, color, bg = 'rgba(8,59,76,0.25)') {
@@ -734,11 +801,12 @@ function drawHud() {
   x += chip(x, 13, `🪙 ${fmt(save.coins)}`, '#fff3c4', '#8a5a00', 15) + 6;
   x += chip(x, 13, `Day ${G.day} · ${clockLabel(G.minutes)}`, '#dff6ff', '#083b4c', 14) + 6;
   x += chip(x, 13, `${weather().icon} ${weather().name}`, '#e6ffe9', '#14663c', 14) + 6;
-  if (G.combo >= 2) x += chip(x, 13, `🔥 ×${G.combo}`, '#ffe3d3', '#b34700', 14) + 6;
-  x += chip(x, 13, `★ ${fmt(G.score)}`, '#efe6ff', '#5b2ea6', 14) + 6;
+  void x;
   // buttons right
   const labels = [
     ['📖 Journal', () => { G.panel = 'journal'; }],
+    ['🪸 Tank', () => { G.panel = 'aquarium'; }],
+    ['🍳 Galley', () => { G.panel = 'galley'; }],
     ['🛒 Shop', () => { G.panel = 'shop'; }],
     ['🗺 Spots', () => { G.panel = 'map'; }],
     ['🏁 Derby', () => startDerby()],
@@ -746,12 +814,35 @@ function drawHud() {
   ];
   let bx = W - 14;
   for (let i = labels.length - 1; i >= 0; i -= 1) {
-    const w = 92;
+    const w = 80;
     bx -= w;
-    button(bx, 9, w, 38, labels[i][0], labels[i][1], { size: 14 });
-    bx -= 7;
+    button(bx, 9, w, 38, labels[i][0], labels[i][1], { size: 13.5 });
+    bx -= 6;
+  }
+  // active galley buffs, under the top bar
+  const BUFF_LABEL = { bite: '🍢 bites+', luck: '🍣 luck+', control: '🍲 control+', coins: '🥘 coins×1.5', festival: '🎆 festival' };
+  let buffX = 352;
+  for (const [id, left] of Object.entries(G.panel ? {} : G.buffs)) {
+    buffX += chip(buffX, G.derby ? 96 : 66, `${BUFF_LABEL[id] || id} ${Math.ceil(left)}s`,
+      'rgba(224,138,0,0.92)', '#ffffff', 13) + 6;
+  }
+  // derby rival ticker strip
+  if (G.derby && G.ticker.length && !G.panel) {
+    roundRect(ctx, 300, 64, 712, 27, 13);
+    ctx.fillStyle = 'rgba(8,59,76,0.85)'; ctx.fill();
+    ctx.strokeStyle = '#ffd34d'; ctx.lineWidth = 2; ctx.stroke();
+    const line = `📣 ${G.ticker.join('   ·   ')}`;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(308, 64, 696, 27); ctx.clip();
+    ctx.font = '800 14px "Trebuchet MS", system-ui, sans-serif';
+    const tw = ctx.measureText(line).width;
+    const off = tw > 690 && !shot ? -((G.t * 55) % (tw + 60)) : 0;
+    text(ctx, line, 314 + off, 78, 14, '#ffe9b0', 'left', 800);
+    if (tw > 690) text(ctx, line, 314 + off + tw + 60, 78, 14, '#ffe9b0', 'left', 800);
+    ctx.restore();
   }
 
+  drawMiniTank();
   // contracts + tackle card, bottom-left (the fisher owns the top-left)
   panel(ctx, 14, 436, 272, 220, 'rgba(255,252,240,0.93)');
   text(ctx, '📋 CONTRACTS', 28, 458, 15, '#0e6b7a', 'left', 900);
@@ -764,7 +855,7 @@ function drawHud() {
     text(ctx, `${Math.min(q.goal, Math.floor(q.progress * 10) / 10)}/${q.goal}`, 272, y + 12, 11, '#5a7b8c', 'right', 700);
   });
   text(ctx, `🎣 ${rod().name} · ${bait().icon} ${bait().name}`, 28, 588, 13.5, '#083b4c', 'left', 800);
-  text(ctx, `${lineGear().name} · Album ${journalCount()}/24 · caught ${save.totalCaught}`, 28, 610, 12.5, '#5a7b8c', 'left', 700);
+  text(ctx, `${lineGear().name} · Album ${journalCount()}/24 · ★${fmt(G.score)}${G.combo >= 2 ? ` 🔥×${G.combo}` : ''}`, 28, 610, 12.5, '#5a7b8c', 'left', 700);
   text(ctx, '✦ Legend', 28, 634, 12.5, '#8a5a00', 'left', 900);
   bar(96, 628, 150, 12, G.legendMeter / 100, G.legendMeter >= 100 ? '#e63946' : '#f2b705');
   text(ctx, `${Math.round(G.legendMeter)}%`, 272, 634, 12.5, '#8a5a00', 'right', 900);
@@ -776,7 +867,9 @@ function drawHud() {
       ...G.derby.rivals,
     ].sort((a, b) => b.kg - a.kg);
     panel(ctx, W - 252, 72, 238, 196, 'rgba(255,244,214,0.95)', '#e08a00');
-    text(ctx, `🏁 DERBY · ${Math.ceil(G.derby.timeLeft)}s`, W - 133, 94, 18, '#8a5a00', 'center', 900);
+    const myPlace = rows.findIndex((r) => r.you) + 1;
+    const gap = rows[0].kg - G.derby.kg;
+    text(ctx, `🏁 ${Math.ceil(G.derby.timeLeft)}s · ${['🥇', '🥈', '🥉', '4th', '5th', '6th'][myPlace - 1]}${gap > 0.05 ? ` · ${gap.toFixed(1)}kg to lead` : ' · LEADING!'}`, W - 133, 94, 16, '#8a5a00', 'center', 900);
     rows.forEach((r, i) => {
       const y = 126 + i * 24;
       if (r.you) { roundRect(ctx, W - 242, y - 11, 218, 22, 8); ctx.fillStyle = '#ffd34d'; ctx.fill(); }
@@ -788,11 +881,14 @@ function drawHud() {
   // fight gauge, right
   if (G.phase === 'fight' && G.fight) {
     const f = G.fight;
-    const gx = W - 118; const gy = G.derby ? 284 : 86; const gh = 212;
-    panel(ctx, gx - 66, gy - 14, 172, gh + 162, 'rgba(255,252,240,0.94)',
+    const gx = W - 118; const gy = G.derby ? 284 : 86; const gh = G.derby ? 176 : 212;
+    panel(ctx, gx - 66, gy - 14, 172, gh + 180, 'rgba(255,252,240,0.94)',
       f.surging > 0 ? '#e63946' : '#0e6b7a');
-    text(ctx, f.boss ? '🐉 LEVIATHAN' : f.sp.name.toUpperCase(), gx + 20, gy + 8, 15, '#083b4c', 'center', 900);
-    text(ctx, `≈ ${f.kg.toFixed(1)} kg · ${RARITY[f.sp.rarity].name}`, gx + 20, gy + 30, 13, RARITY[f.sp.rarity].color, 'center', 800);
+    text(ctx, f.boss ? '🐉 LEVIATHAN' : f.sp.name.toUpperCase(), gx + 20, gy + 8, 15,
+      f.sp.rarity >= 4 ? '#b45309' : '#083b4c', 'center', 900);
+    text(ctx, f.sp.rarity >= 4 ? `★ LEGENDARY ★ ≈ ${f.kg.toFixed(1)} kg`
+      : `≈ ${f.kg.toFixed(1)} kg · ${RARITY[f.sp.rarity].name}`, gx + 20, gy + 30, 13,
+    RARITY[f.sp.rarity].color, 'center', 800);
     // tension column with safe zone
     const tx = gx + 6; const ty = gy + 48;
     roundRect(ctx, tx, ty, 30, gh, 14);
@@ -834,7 +930,7 @@ function drawHud() {
       e.sp.rarity >= 3 ? '#ffe9b0' : '#dff6ff', '#083b4c', 13) + 7;
     if (lx > 600) break;
   }
-  text(ctx, 'SPACE cast/hook/reel · ease on surge · J/B/G/T · M sound',
+  text(ctx, 'SPACE cast/hook/reel · ease on surge · J tank A · galley C · B/G/T · M sound',
     W - 16, H - 26, 13.5, '#33586b', 'right', 700);
 
   // contextual prompt pill
@@ -869,7 +965,7 @@ function drawHud() {
     }
   }
   if (G.messageTimer > 0 && G.message) {
-    chip(352, 70, G.message, 'rgba(255,252,240,0.94)', '#083b4c', 15);
+    chip(352, G.derby ? 130 : 70, G.message, 'rgba(255,252,240,0.94)', '#083b4c', 15);
   }
   // banner
   if (G.banner) {
@@ -932,11 +1028,159 @@ function panelShell(title, sub) {
   button(W - 252, 104, 96, 38, '✕ Close', () => { G.panel = null; G.paused = false; }, { size: 15 });
 }
 
+// The tidepool aquarium: every species you have landed lives here. The mini
+// tank sits on the dock in the main view; [A] opens the full glass wall.
+function tankResidents() {
+  return SPECIES.filter((sp) => save.journal[sp.id]);
+}
+function drawTankFish(x, y, w, h, maxFish, size) {
+  const residents = tankResidents().slice(0, maxFish);
+  residents.forEach((sp, i) => {
+    const lane = (i % 4) / 3;
+    const speed = 0.05 + (i % 5) * 0.013;
+    const ph = ((G.t * speed + i * 0.37) % 2 + 2) % 2;
+    const fx = x + 40 + (ph < 1 ? ph : 2 - ph) * (w - 80);
+    const fy = y + 26 + lane * (h - 52) + Math.sin(G.t * 2.2 + i * 1.7) * 5;
+    drawFish(ctx, sp, fx, fy, size, ph < 1 ? 1 : -1, G.t + i, { phase: i * 1.3 });
+  });
+  // bubbles
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  for (let i = 0; i < 14; i += 1) {
+    const bx2 = x + 16 + ((i * 67) % Math.max(30, w - 32));
+    const by2 = y + h - 8 - ((G.t * (14 + (i % 4) * 6) + i * 23) % Math.max(20, h - 18));
+    ctx.beginPath(); ctx.arc(bx2, by2, 2 + (i % 3), 0, TAU); ctx.fill();
+  }
+}
+function drawMiniTank() {
+  const x = 14; const y = 334; const w = 272; const h = 94;
+  const grad = ctx.createLinearGradient(0, y, 0, y + h);
+  grad.addColorStop(0, 'rgba(168,240,255,0.95)');
+  grad.addColorStop(1, 'rgba(18,150,190,0.95)');
+  roundRect(ctx, x, y, w, h, 14);
+  ctx.fillStyle = grad; ctx.fill();
+  ctx.save();
+  roundRect(ctx, x, y, w, h, 14); ctx.clip();
+  ctx.fillStyle = '#f2d492';
+  ctx.beginPath(); ctx.ellipse(x + w / 2, y + h + 6, w * 0.62, 20, 0, 0, TAU); ctx.fill();
+  for (let i = 0; i < 7; i += 1) {
+    ctx.strokeStyle = i % 2 ? '#ff7d9c' : '#1f9d63'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+    const px = x + 24 + i * 38;
+    ctx.beginPath(); ctx.moveTo(px, y + h - 6);
+    ctx.quadraticCurveTo(px + Math.sin(G.t * 2 + i) * 5, y + h - 24, px + Math.sin(G.t * 2 + i) * 8, y + h - 36);
+    ctx.stroke();
+  }
+  if (tankResidents().length) drawTankFish(x, y + 16, w, h - 22, 6, 66);
+  ctx.restore();
+  ctx.strokeStyle = '#0e6b7a'; ctx.lineWidth = 3.5;
+  roundRect(ctx, x, y, w, h, 14); ctx.stroke();
+  chip(x + 8, y + 6, `🪸 TIDEPOOL · ${journalCount()}/24 species [A]`, 'rgba(8,59,76,0.82)', '#ffffff', 12.5);
+  if (!tankResidents().length) {
+    text(ctx, 'land a fish to house it here', x + w / 2, y + 58, 13, '#ffffff', 'center', 800);
+  }
+  G.buttons.push({ x, y, w, h, action: () => { G.panel = 'aquarium'; } });
+}
+function drawAquarium() {
+  const residents = tankResidents();
+  const bossIn = !!save.journal[BOSS.id];
+  panelShell(`🪸 Tidepool Aquarium — ${residents.length}/24 residents`,
+    'Every species you land moves in and swims here. Feed the tank for a luck blessing.');
+  const x = 156; const y = 170; const w = 968; const h = 330;
+  const grad = ctx.createLinearGradient(0, y, 0, y + h);
+  grad.addColorStop(0, '#8fe3f2'); grad.addColorStop(0.6, '#12a5b8'); grad.addColorStop(1, '#075a7d');
+  roundRect(ctx, x, y, w, h, 18);
+  ctx.fillStyle = grad; ctx.fill();
+  ctx.save();
+  roundRect(ctx, x, y, w, h, 18); ctx.clip();
+  ctx.fillStyle = 'rgba(255,251,224,0.16)';
+  for (let i = 0; i < 5; i += 1) {
+    ctx.beginPath();
+    ctx.moveTo(x + 90 + i * 190, y); ctx.lineTo(x + 150 + i * 190, y);
+    ctx.lineTo(x + 230 + i * 190, y + h); ctx.lineTo(x + 90 + i * 190, y + h);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.fillStyle = '#f2d492';
+  ctx.beginPath(); ctx.ellipse(x + w / 2, y + h + 26, w * 0.58, 62, 0, 0, TAU); ctx.fill();
+  for (let i = 0; i < 16; i += 1) {
+    ctx.strokeStyle = ['#ff7d9c', '#ff9d5c', '#1f9d63'][i % 3];
+    ctx.lineWidth = 6; ctx.lineCap = 'round';
+    const px = x + 36 + i * 60;
+    ctx.beginPath(); ctx.moveTo(px, y + h - 12);
+    ctx.quadraticCurveTo(px + Math.sin(G.t * 1.8 + i) * 8, y + h - 52, px + Math.sin(G.t * 1.8 + i) * 13, y + h - 78 - (i % 4) * 12);
+    ctx.stroke();
+    ctx.fillStyle = '#fff1f6';
+    ctx.beginPath(); ctx.arc(px + Math.sin(G.t * 1.8 + i) * 13, y + h - 80 - (i % 4) * 12, 6, 0, TAU); ctx.fill();
+  }
+  drawTankFish(x, y + 16, w, h - 60, 24, 86);
+  if (bossIn) {
+    drawFish(ctx, BOSS, x + w / 2 + Math.sin(G.t * 0.4) * 180, y + 84, 210,
+      Math.cos(G.t * 0.4) > 0 ? 1 : -1, G.t);
+  }
+  ctx.restore();
+  ctx.strokeStyle = '#0e6b7a'; ctx.lineWidth = 4;
+  roundRect(ctx, x, y, w, h, 18); ctx.stroke();
+  const star = residents.reduce((best, sp) => {
+    const e = save.journal[sp.id];
+    return !best || e.best > best.kg ? { sp, kg: e.best } : best;
+  }, null);
+  text(ctx, star ? `⭐ Star resident: ${star.sp.name} · best ${star.kg.toFixed(1)} kg · ×${save.journal[star.sp.id].n} landed`
+    : '⭐ No residents yet — land your first fish!',
+  156, 536, 17, '#083b4c', 'left', 900);
+  text(ctx, `Total landed ${save.totalCaught} · dishes cooked ${save.cooked} · pantry ${save.pantry.reduce((a, b) => a + b, 0)} fish`,
+    156, 564, 15, '#5a7b8c', 'left', 700);
+  button(880, 522, 244, 44, '🦐 Feed tank · 🪙 25 → luck+', () => {
+    if (save.coins < 25) { say('Feeding costs 25 coins.'); return; }
+    save.coins -= 25;
+    G.buffs.luck = Math.max(G.buffs.luck || 0, 90);
+    toast('🦐 Tank fed!', 'Happy fish, lucky angler: +luck for 90s', '#0e7c86');
+    sfx.coin(); persist();
+  }, { fill: '#ffd34d', size: 15 });
+  text(ctx, residents.length >= 24 ? '🏆 A complete living album — every species home!'
+    : `Next milestone: ${residents.length < 12 ? '12 residents (Tidepool Keeper)' : 'all 24 residents (Master Angler)'}`,
+  156, 600, 15, '#8a5a00', 'left', 800);
+}
+function drawGalley() {
+  panelShell('🍳 Harbour Galley — cook your catch',
+    'Landed fish stock the pantry by rarity. Dishes grant timed buffs that stack with gear and weather.');
+  const names = ['Common', 'Uncommon', 'Rare', 'Epic', 'Legendary'];
+  let px = 156;
+  names.forEach((n, i) => {
+    px += chip(px, 164, `${'★'.repeat(i + 1)} ${n} ×${save.pantry[i] || 0}`,
+      i >= 3 ? '#fff3c4' : '#dff6ff', RARITY[i].color, 14) + 8;
+  });
+  const buffBits = Object.entries(G.buffs)
+    .map(([id, left]) => `${id} ${Math.ceil(left)}s`).join(' · ');
+  text(ctx, buffBits ? `Active: ${buffBits}` : 'No buffs active — cook something!',
+    1124, 180, 14.5, '#b45309', 'right', 900);
+  RECIPES.forEach((r, i) => {
+    const x = 156 + (i % 3) * 330; const y = 214 + Math.floor(i / 3) * 196;
+    const ok = canCook(r);
+    roundRect(ctx, x, y, 308, 178, 15);
+    ctx.fillStyle = ok ? '#fff8e1' : '#eef3f4'; ctx.fill();
+    ctx.strokeStyle = ok ? '#e08a00' : '#b9c9d1'; ctx.lineWidth = ok ? 3.5 : 2; ctx.stroke();
+    text(ctx, r.icon, x + 44, y + 52, 44, '#083b4c', 'center', 900);
+    text(ctx, r.name, x + 84, y + 38, 20, '#083b4c', 'left', 900);
+    text(ctx, r.buff === 'legend' ? 'instant' : `${r.secs}s buff`, x + 84, y + 64, 13.5, '#b45309', 'left', 800);
+    // ingredient pips: have / need per rarity
+    let ix = x + 18;
+    r.need.forEach((n, tier) => {
+      if (!n) return;
+      const have = save.pantry[tier] || 0;
+      ix += chip(ix, y + 86, `${'★'.repeat(tier + 1)} ${Math.min(have, n)}/${n}`,
+        have >= n ? '#d9f7e3' : '#ffe0e0', have >= n ? '#14663c' : '#b71f2e', 13) + 6;
+    });
+    text(ctx, r.desc, x + 18, y + 126, 13.5, '#33586b', 'left', 700);
+    button(x + 168, y + 134, 122, 36, ok ? '🍳 Cook it' : 'Need fish',
+      () => cook(r), { fill: '#ffd34d', size: 15, disabled: !ok });
+  });
+  text(ctx, `Dishes cooked so far: ${save.cooked} · buffs keep ticking while you fish · Festival Platter sets off fireworks 🎆`,
+    W / 2, 620, 14.5, '#5a7b8c', 'center', 700);
+}
+
 function drawJournal() {
   panelShell(`📖 Fish Journal — ${journalCount()}/24 species`,
     `Best weights and counts persist between days.  Achievements ${save.achievements.length}/${ACHIEVEMENTS.length}: `
     + ACHIEVEMENTS.filter((a) => save.achievements.includes(a.id)).map((a) => a.icon).join(' '));
-  const gx = 150; const gy = 170; const cw = 158; const ch = 100;
+  const gx = 150; const gy = 166; const cw = 158; const ch = 84;
   SPECIES.forEach((sp, i) => {
     const col = i % 6; const row = Math.floor(i / 6);
     const x = gx + col * (cw + 8); const y = gy + row * (ch + 7);
@@ -946,38 +1190,59 @@ function drawJournal() {
     ctx.fill();
     ctx.strokeStyle = entry ? RARITY[sp.rarity].color : '#b9c9d1';
     ctx.lineWidth = 2.5; ctx.stroke();
-    drawFish(ctx, sp, x + cw / 2, y + 34, 100, 1, G.t + i, { silhouette: !entry });
-    text(ctx, entry ? sp.name : '???', x + cw / 2, y + 68, 14.5, '#083b4c', 'center', 900);
+    if (G.journalSel === sp.id) {
+      ctx.strokeStyle = '#e08a00'; ctx.lineWidth = 4.5;
+      roundRect(ctx, x - 2, y - 2, cw + 4, ch + 4, 13); ctx.stroke();
+    }
+    drawFish(ctx, sp, x + cw / 2, y + 29, 92, 1, G.t + i, { silhouette: !entry });
+    text(ctx, entry ? sp.name : '???', x + cw / 2, y + 58, 14, '#083b4c', 'center', 900);
     text(ctx, entry ? `best ${entry.best.toFixed(1)}kg · ×${entry.n}` : `${SPOTS[sp.spot].name}`,
-      x + cw / 2, y + 86, 12, '#5a7b8c', 'center', 700);
-    text(ctx, '★'.repeat(RARITY[sp.rarity].stars), x + cw - 8, y + 14, 12,
+      x + cw / 2, y + 75, 11.5, '#5a7b8c', 'center', 700);
+    text(ctx, '★'.repeat(RARITY[sp.rarity].stars), x + cw - 8, y + 13, 12,
       RARITY[sp.rarity].color, 'right', 900);
+    G.buttons.push({ x, y, w: cw, h: ch, action: () => { G.journalSel = sp.id; } });
   });
+  // selected-species detail card
+  const sel = speciesById(G.journalSel || 'reefqueen');
+  const selEntry = save.journal[sel.id];
+  const dy = gy + 4 * (ch + 7) + 4;
+  roundRect(ctx, 150, dy, 980, 78, 14);
+  ctx.fillStyle = '#fff3c4'; ctx.fill();
+  ctx.strokeStyle = RARITY[sel.rarity].color; ctx.lineWidth = 3; ctx.stroke();
+  drawFish(ctx, sel, 262, dy + 40, 140, 1, G.t, { silhouette: !selEntry });
+  text(ctx, selEntry ? sel.name : '??? — not landed yet', 372, dy + 24, 21, '#083b4c', 'left', 900);
+  text(ctx, `${'★'.repeat(RARITY[sel.rarity].stars)} ${RARITY[sel.rarity].name} · ${SPOTS[sel.spot].name} · ${sel.kg[0]}–${sel.kg[1]} kg · base 🪙${sel.coins}`,
+    372, dy + 48, 14.5, RARITY[sel.rarity].color, 'left', 800);
+  text(ctx, selEntry ? `“${sel.blurb}”  Best ${selEntry.best.toFixed(2)} kg · landed ×${selEntry.n} · swims in your tank 🪸`
+    : `“${sel.blurb}”  Hunt it at ${SPOTS[sel.spot].name} — far, deep, golden-hour casts help.`,
+  372, dy + 68, 13.5, '#5a4630', 'left', 700);
+  text(ctx, 'Fight', 1010, dy + 22, 12.5, '#33586b', 'left', 800);
+  bar(1010, dy + 34, 100, 11, clamp(sel.str / 2.4, 0, 1), '#e63946');
   const bossEntry = save.journal[BOSS.id];
   text(ctx, bossEntry
-    ? `🐉 The Gilded Leviathan — landed ×${bossEntry.n}, best ${bossEntry.best.toFixed(1)} kg. The harbour still talks about it.`
-    : `🐉 Legend meter ${Math.round(G.legendMeter)}% — rare catches fill it; at 100% the Gilded Leviathan comes for your lure.`,
-  W / 2, gy + 4 * (ch + 7) + 12, 15, '#8a5a00', 'center', 800);
+    ? `🐉 Gilded Leviathan landed ×${bossEntry.n} (best ${bossEntry.best.toFixed(1)} kg) — it rules your aquarium. Click a card for its story.`
+    : `🐉 Legend meter ${Math.round(G.legendMeter)}% — rare catches fill it; at 100% the Gilded Leviathan comes. Click a card for its story.`,
+  W / 2, dy + 93, 14, '#8a5a00', 'center', 800);
 }
 
 function shopColumn(x, title, items, current, buy) {
   text(ctx, title, x + 150, 186, 20, '#0e6b7a', 'center', 900);
   items.forEach((it, i) => {
-    const y = 206 + i * 98;
+    const y = 206 + i * 84;
     const owned = i <= current;
     const equipped = i === current;
-    roundRect(ctx, x, y, 300, 88, 13);
+    roundRect(ctx, x, y, 300, 76, 13);
     ctx.fillStyle = equipped ? '#fff3c4' : '#f4faf8';
     ctx.fill();
     ctx.strokeStyle = equipped ? '#e08a00' : '#b9d9de';
     ctx.lineWidth = equipped ? 3.5 : 2; ctx.stroke();
-    text(ctx, `${it.icon ? `${it.icon} ` : ''}${it.name}`, x + 16, y + 24, 18, '#083b4c', 'left', 900);
-    text(ctx, it.note, x + 16, y + 50, 13.5, '#5a7b8c', 'left', 700);
-    if (equipped) chip(x + 16, y + 60, 'EQUIPPED', '#37c978', '#ffffff', 12);
-    else if (owned) button(x + 196, y + 56, 88, 30, 'Equip', () => buy(i), { size: 14 });
+    text(ctx, `${it.icon ? `${it.icon} ` : ''}${it.name}`, x + 16, y + 22, 17.5, '#083b4c', 'left', 900);
+    text(ctx, it.note, x + 16, y + 44, 13, '#5a7b8c', 'left', 700);
+    if (equipped) chip(x + 16, y + 52, 'EQUIPPED', '#37c978', '#ffffff', 11, 20);
+    else if (owned) button(x + 200, y + 44, 84, 28, 'Equip', () => buy(i), { size: 13.5 });
     else {
       const afford = save.coins >= it.price;
-      button(x + 176, y + 56, 108, 30, `🪙 ${fmt(it.price)}`, () => buy(i),
+      button(x + 180, y + 44, 104, 28, `🪙 ${fmt(it.price)}`, () => buy(i),
         { size: 14, disabled: !afford, fill: '#ffd34d' });
     }
   });
@@ -999,8 +1264,30 @@ function drawShop() {
   shopColumn(152, '🎣 RODS · cast + control', RODS, save.rod, buy('rod'));
   shopColumn(490, '🦐 BAITS · bites + luck', BAITS, save.bait, buy('bait'));
   shopColumn(828, '🧵 LINES · strain armour', LINES.slice(0, 3), save.line, buy('line'));
-  text(ctx, 'Tip: Golden Hour + Glow Lure + deep far casts stack luck for Epic and Legendary fish.',
-    W / 2, 612, 15, '#8a5a00', 'center', 800);
+  // outfit customiser strip
+  const oy = 552;
+  roundRect(ctx, 152, oy, 976, 66, 14);
+  ctx.fillStyle = '#fdf0f5'; ctx.fill();
+  ctx.strokeStyle = '#ff5d8f'; ctx.lineWidth = 2.5; ctx.stroke();
+  text(ctx, '🧣 ANGLER OUTFIT', 172, oy + 24, 16, '#8c2b4f', 'left', 900);
+  text(ctx, 'restyle free, forever', 172, oy + 46, 12.5, '#5a7b8c', 'left', 700);
+  const slots = [
+    ['🎩 Hat', HATS, 'hat'], ['🧥 Coat', COATS, 'coat'], ['🧣 Scarf', SCARVES, 'scarf'],
+  ];
+  slots.forEach(([label, palette, key], i) => {
+    const x = 356 + i * 262;
+    const cur = palette[save.outfit[key] % palette.length];
+    ctx.fillStyle = cur.color;
+    ctx.beginPath(); ctx.arc(x + 20, oy + 33, 17, 0, TAU); ctx.fill();
+    ctx.strokeStyle = '#083b4c'; ctx.lineWidth = 2.5; ctx.stroke();
+    text(ctx, label, x + 46, oy + 22, 14.5, '#083b4c', 'left', 900);
+    text(ctx, cur.name, x + 46, oy + 44, 13.5, '#8c2b4f', 'left', 800);
+    button(x + 196, oy + 15, 52, 36, '▶', () => {
+      save.outfit[key] = (save.outfit[key] + 1) % palette.length;
+      award('stylist');
+      persist();
+    }, { size: 16, fill: '#ffd34d' });
+  });
 }
 
 function drawMap() {
@@ -1047,10 +1334,11 @@ function drawHelp() {
     ['🗺 SPOTS & TIME', 'Four waters, six species each (G / keys 1–4). Dawn and dusk, warm rain and Golden Hour all bend bite rate and luck. The day ends at 6:30 PM with a rated summary.'],
     ['🛒 GEAR & CONTRACTS', 'Rods cast farther and steady tension; baits bite faster and lure rarities; lines forgive strain (B). Harbour contracts (left) pay coins for catches, weight, combos and perfect hooks.'],
     ['🏁 DERBY & LEGEND', 'T starts a 90-second weight derby against five rival anglers. Rare catches fill the ✦ Legend meter — at 100% the Gilded Leviathan itself takes your lure. Ease off on every surge.'],
-    ['⌨ KEYS', 'J journal · B shop · G spots · T derby · H/P help+pause · M mute · Esc close. Progress saves automatically.'],
+    ['🪸 TANK & GALLEY', 'Every landed species moves into your tidepool aquarium (A, or click the dock tank) — feed it for luck. Landed fish also stock the galley pantry (C): cook dishes for bite/luck/control/coin buffs; the Festival Platter sets off fireworks.'],
+    ['⌨ KEYS', 'J journal · A aquarium · C galley · B shop+outfit · G spots · T derby · H/P help+pause · M mute · Esc close. Progress saves automatically.'],
   ];
   lines.forEach(([head, body], i) => {
-    const y = 196 + i * 64;
+    const y = 190 + i * 58;
     text(ctx, head, 156, y, 17, '#0e6b7a', 'left', 900);
     // simple word wrap
     const words = body.split(' ');
@@ -1087,15 +1375,17 @@ function drawSummary() {
     ['🔥 Best combo', `×${s.combo}`],
     ['📖 Species in album', `${s.species}/24`],
     ['🏆 Best day score', `★ ${fmt(save.bestDay)}`],
+    ['🪸 Aquarium residents', `${journalCount()}/24`],
+    ['🍳 Dishes cooked', `${save.cooked}`],
   ];
   rows.forEach(([k, v], i) => {
-    const y = 206 + i * 42;
+    const y = 190 + i * 34;
     text(ctx, k, 540, y, 18, '#33586b', 'left', 700);
     text(ctx, v, 990, y, 19, '#083b4c', 'right', 900);
   });
   if (s.best) {
     text(ctx, 'Catch of the day', 500, 456, 16, '#0e6b7a', 'center', 900);
-    drawFish(ctx, s.best.sp, 500, 502, clamp(145 + s.best.kg * 2, 155, 205), 1, G.t);
+    drawFish(ctx, s.best.sp, 500, 512, clamp(125 + s.best.kg * 1.3, 135, 165), 1, G.t);
     text(ctx, `${s.best.sp.name} · ${s.best.kg.toFixed(1)} kg`, 845, 502, 20, '#083b4c', 'center', 900);
   }
   button(W / 2 - 140, 548, 280, 46, `☀ Start Day ${s.day + 1} [Enter]`, () => nextDay(),
@@ -1141,9 +1431,27 @@ function draw() {
     ctx.setLineDash([]);
     text(ctx, label, zx, WATER_Y + 30, 13, 'rgba(255,255,255,0.85)', 'center', 900);
   }
+  // legendary encounter staging: a vast golden shadow under the boat
+  const legendSp = (G.phase === 'fight' && G.fight && G.fight.sp.rarity >= 4) ? G.fight.sp
+    : (G.pending && G.pending.sp.rarity >= 4 && (G.phase === 'waiting' || G.phase === 'bite')) ? G.pending.sp : null;
+  if (legendSp) {
+    const lx = G.phase === 'fight' ? 352 + G.fight.dist : (G.bobber ? G.bobber.x : 900);
+    const glow = ctx.createRadialGradient(lx, WATER_Y + 120, 20, lx, WATER_Y + 120, 340);
+    glow.addColorStop(0, 'rgba(255,205,60,0.5)');
+    glow.addColorStop(1, 'rgba(255,205,60,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(lx - 340, WATER_Y - 60, 680, 430);
+    drawFish(ctx, legendSp, lx + Math.sin(G.t * 0.9) * 26, WATER_Y + 168, 430, -1, G.t * 0.8,
+      { alpha: 0.3 });
+    text(ctx, '★ LEGENDARY PRESENCE ★', lx, WATER_Y + 296, 17, 'rgba(255,233,176,0.95)', 'center', 900);
+  }
   const fightBend = G.phase === 'fight' && G.fight ? clamp(G.fight.tension / 100, 0, 1) : 0;
   const tipRaw = drawDockAndFisher(ctx, G.t, G.angle, fightBend,
-    G.phase === 'fight' && holding(), rod().color);
+    G.phase === 'fight' && holding(), rod().color, {
+      hat: HATS[save.outfit.hat % HATS.length].color,
+      coat: COATS[save.outfit.coat % COATS.length].color,
+      scarf: SCARVES[save.outfit.scarf % SCARVES.length].color,
+    });
   const tip = { x: tipRaw.tipX, y: tipRaw.tipY };
   if ((G.phase === 'aim' || G.phase === 'charging') && !G.panel) drawAimPreview(tip);
   drawLineAndBobber(tip);
@@ -1154,9 +1462,22 @@ function draw() {
     ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.fill();
     ctx.restore();
   }
+  // festival fireworks over everything but the panels
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  for (const p of G.fireworks) {
+    ctx.globalAlpha = clamp(p.ttl / p.max, 0, 1);
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.fill();
+    ctx.strokeStyle = p.color; ctx.lineWidth = 1.8;
+    ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - p.vx * 0.09, p.y - p.vy * 0.09); ctx.stroke();
+  }
+  ctx.restore();
   drawHud();
   if (G.phase === 'catchcard') drawCatchCard();
   if (G.panel === 'journal') drawJournal();
+  else if (G.panel === 'aquarium') drawAquarium();
+  else if (G.panel === 'galley') drawGalley();
   else if (G.panel === 'shop') drawShop();
   else if (G.panel === 'map') drawMap();
   else if (G.panel === 'help') drawHelp();
@@ -1177,7 +1498,11 @@ function stageShot(name) {
   save.unlocked = [true, true, true, true];
   save.totalCaught = 47;
   save.bestDay = 2840;
-  save.achievements = ACHIEVEMENTS.slice(0, 9).map((a) => a.id);
+  save.achievements = ACHIEVEMENTS.slice(0, 13).map((a) => a.id);
+  save.pantry = [7, 5, 3, 1, 1];
+  save.cooked = 6;
+  save.outfit = { hat: 2, coat: 1, scarf: 3 };
+  G.buffs = { luck: 84, coins: 121 };
   G.day = 4;
   G.score = 1960;
   G.combo = 6; G.bestCombo = 6;
@@ -1210,14 +1535,25 @@ function stageShot(name) {
       tension: 64, stamina: 0.72, maxStamina: 1.42, integrity: 88,
       surgeIn: 9, surgeWarn: 0.6, surging: 0, thrash: 1.3,
     };
-    G.message = 'Reef Queen on the line — she is about to surge!';
+    G.ticker = [
+      '🦜 Captain Rue landed a Lioncrown · +3.1 kg',
+      '🦩 Marina landed a Blue Tanglet · +2.4 kg',
+      '🦊 Suki landed a Parrot Wrasse · +1.8 kg',
+    ];
+    launchFireworks(3);
+    G.fireworks.forEach((pt, i) => {
+      pt.x += pt.vx * 0.55; pt.y += pt.vy * 0.55 + 20; pt.ttl = 1.5; pt.max = 1.8;
+      void i;
+    });
+    G.message = '★ LEGENDARY Reef Queen on the line — she is about to surge!';
     G.messageTimer = 99;
     floater(872, 238, '⚠ it is about to run…', '#e08a00', 28);
     burst(872, WATER_Y + 4, 26, ['#ffffff', '#bdf3ff', '#ffd34d'], 200, 420);
     G.particles.forEach((p) => { p.ttl = 1.2; p.max = 1.2; });
   } else if (name === 'journal') {
     G.spot = 0; G.minutes = 560; G.weather = 0;
-    stageJournal(18);
+    stageJournal(21);
+    G.journalSel = 'reefqueen';
     spawnAmbient();
     G.panel = 'journal';
   } else if (name === 'shop') {
@@ -1237,6 +1573,10 @@ function stageShot(name) {
       rating: dayRating(3120), species: 21,
     };
     G.panel = 'summary';
+    launchFireworks(4);
+    G.fireworks.forEach((pt) => {
+      pt.x += pt.vx * 0.5; pt.y += pt.vy * 0.5 + 16; pt.ttl = 1.5; pt.max = 1.8;
+    });
   }
   G.t = 12.5;
 }
