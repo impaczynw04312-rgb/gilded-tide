@@ -1,14 +1,16 @@
 // Gilded Tide — a bright little fishing game.
 // Cast with aim + power, read the nibbles, hook on the bite, then reel inside
 // the safe tension zone while the fish surges. Four spots, 24 species, a tackle
-// shop with outfit customisation, harbour contracts, a timed derby with a live
-// rival ticker, a tidepool aquarium housing every species you land, a galley
-// that cooks your catch into timed buffs, festival bunting and fireworks over
-// the harbour, legendary-encounter staging, and one very golden legend.
+// shop with outfit customisation and boat upgrades moored by the dock, harbour
+// contracts, a timed derby with a live rival ticker, a sonar fish-finder that
+// pings the water and marks a drifting feeding frenzy worth casting into, a
+// tidepool aquarium housing every species you land, a galley that cooks your
+// catch into timed buffs, festival bunting and fireworks over the harbour,
+// legendary-encounter staging, and one very golden legend.
 import { makeRng, clamp, lerp, fmt, clockLabel, roundRect, panel, text, TAU } from './util.js';
 import { SPECIES, BOSS, RARITY, rollSpecies, rollWeight, catchValue, drawFish, speciesById } from './fish.js';
 import { SPOTS, WEATHERS, WATER_Y, W, H, drawScene, drawDockAndFisher } from './world.js';
-import { RODS, BAITS, LINES, ACHIEVEMENTS, DERBY_RIVALS, RECIPES, HATS, COATS, SCARVES, makeQuest, dayRating } from './systems.js';
+import { RODS, BAITS, LINES, BOATS, ACHIEVEMENTS, DERBY_RIVALS, RECIPES, HATS, COATS, SCARVES, makeQuest, dayRating } from './systems.js';
 import { sfx, setMuted, isMuted } from './audio.js';
 
 const params = new URLSearchParams(location.search);
@@ -35,7 +37,7 @@ function freshSave() {
   return {
     coins: 140, rod: 0, bait: 0, line: 0, unlocked: [true, false, false, false],
     journal: {}, achievements: [], totalCaught: 0, bestDay: 0, muted: false, days: 1,
-    pantry: [0, 0, 0, 0, 0], cooked: 0, outfit: { hat: 0, coat: 0, scarf: 0 },
+    pantry: [0, 0, 0, 0, 0], cooked: 0, outfit: { hat: 0, coat: 0, scarf: 0 }, boat: 0,
   };
 }
 let save = freshSave();
@@ -64,6 +66,7 @@ const G = {
   buffs: {}, ticker: [], fireworks: [], journalSel: null,
   ambient: [], mouse: { x: 800, y: 300, down: false }, keys: {},
   reelClick: 0, message: '', messageTimer: 0, casts: 0,
+  sonar: true, hotspot: { x: 980, dir: 1 }, hotspotHit: false, lastPing: -1,
 };
 window.__game = G;
 window.__save = save;
@@ -123,6 +126,8 @@ function cook(r) {
   persist();
 }
 function rod() { return RODS[save.rod]; }
+function boat() { return BOATS[save.boat || 0]; }
+function castSpeed() { return (520 + G.power * 620) * rod().power * boat().cast; }
 function bait() { return BAITS[save.bait]; }
 function lineGear() { return LINES[save.line]; }
 function weather() { return WEATHERS[G.weather]; }
@@ -132,7 +137,7 @@ function luck() {
   return bait().luck + weather().luck + (goldenTime() ? 0.22 : 0)
     + (buffOn('luck') ? 0.38 : 0) + (buffOn('festival') ? 0.22 : 0)
     + (G.bobber && G.bobber.x > 920 ? 0.18 : G.bobber && G.bobber.x > 640 ? 0.08 : 0)
-    + (G.lureDepth > 190 ? 0.14 : 0);
+    + (G.lureDepth > 190 ? 0.14 : 0) + (G.hotspotHit ? 0.35 : 0);
 }
 function journalCount() { return Object.keys(save.journal).filter((id) => id !== BOSS.id).length; }
 
@@ -206,7 +211,8 @@ function startCharge() {
 function releaseCast() {
   if (G.phase !== 'charging') return;
   const tip = rodTip();
-  const speed = (520 + G.power * 620) * rod().power;
+  const speed = castSpeed();
+  G.hotspotHit = false;
   G.bobber = {
     x: tip.x, y: tip.y,
     vx: Math.cos(G.angle) * speed, vy: Math.sin(G.angle) * speed,
@@ -234,8 +240,12 @@ function landBobber() {
   G.bobber.landed = true;
   G.phase = 'waiting';
   splash(G.bobber.x, G.power > 0.8);
+  G.hotspotHit = Math.abs(G.bobber.x - G.hotspot.x) < 110;
   const zone = G.bobber.x > 920 ? 'the Deep (+rare)' : G.bobber.x > 640 ? 'the Reef' : 'the Shallows';
-  say(`Lure down in ${zone}. Watch the bobber… ↑↓ sets depth.`);
+  say(G.hotspotHit
+    ? '🎯 IN THE FEEDING FRENZY! Faster bites, rarer fish — watch the bobber!'
+    : `Lure down in ${zone}. Watch the bobber… ↑↓ sets depth.`);
+  if (G.hotspotHit) floater(G.bobber.x, WATER_Y - 56, '🎯 FRENZY!', '#e08a00', 30);
   armBite();
 }
 function armBite() {
@@ -245,7 +255,8 @@ function armBite() {
     : { sp: rollSpecies(G.spot, luck(), rng), kg: 0, boss: false };
   if (!G.pending.boss) G.pending.kg = rollWeight(G.pending.sp, rng);
   const rate = bait().bite * weather().bite * (goldenTime() ? 1.2 : 1)
-    * (buffOn('bite') ? 1.6 : 1) * (buffOn('festival') ? 1.3 : 1);
+    * (buffOn('bite') ? 1.6 : 1) * (buffOn('festival') ? 1.3 : 1)
+    * (G.hotspotHit ? 1.5 : 1);
   G.biteTimer = (2.2 + rng() * 4.2) / rate;
   G.nibbleAt = [0.45, 0.75].map((f) => G.biteTimer * f);
   G.nibbleIdx = 0;
@@ -294,8 +305,10 @@ function hookFish() {
 }
 function endFight(caught) {
   const f = G.fight;
+  const fromFrenzy = G.hotspotHit;
   G.fight = null;
   G.bobber = null;
+  G.hotspotHit = false;
   if (!caught) {
     G.combo = 0;
     if (f.boss) G.legendMeter = 45;
@@ -336,6 +349,7 @@ function endFight(caught) {
   if (f.sp.rarity >= 2) questProgress('rare', 1);
   questProgress('combo', G.combo);
   if (isNew && f.sp.id !== BOSS.id) questProgress('species', 1);
+  if (fromFrenzy) award('frenzy');
   checkAchievements({ sp: f.sp, kg: f.kg, perfect: f.perfect });
   G.catchCard = { sp: f.sp, kg: f.kg, value, isNew, perfect: f.perfect, combo: G.combo, gained };
   G.cardTimer = G.derby ? 1.5 : 3.4;
@@ -352,10 +366,10 @@ function endFight(caught) {
 function startDerby() {
   if (G.derby || G.phase !== 'aim' || G.panel) return;
   G.derby = {
-    timeLeft: 90, kg: 0,
+    timeLeft: 90 + boat().derby, kg: 0,
     rivals: DERBY_RIVALS.map((r) => ({ ...r, kg: 0 })),
   };
-  G.banner = { title: '🏁 HARBOUR DERBY — 90 SECONDS 🏁', sub: 'Most total weight wins. Cast fast, reel brave!', ttl: 3 };
+  G.banner = { title: `🏁 HARBOUR DERBY — ${90 + boat().derby} SECONDS 🏁`, sub: 'Most total weight wins. Cast fast, reel brave!', ttl: 3 };
   sfx.derby();
   say('Derby started! Land as much weight as you can.');
 }
@@ -455,6 +469,12 @@ function update(dt) {
     if (a.x < 360) { a.x = 360; a.dir = 1; }
   }
   if (G.paused || G.panel) return;
+  // the feeding frenzy drifts along the water; sonar pings as it sweeps
+  G.hotspot.x += G.hotspot.dir * 15 * dt;
+  if (G.hotspot.x > 1170) { G.hotspot.x = 1170; G.hotspot.dir = -1; }
+  if (G.hotspot.x < 500) { G.hotspot.x = 500; G.hotspot.dir = 1; }
+  const pingIdx = Math.floor(G.t / 2.4);
+  if (G.sonar && pingIdx !== G.lastPing) { G.lastPing = pingIdx; if (G.t > 1) sfx.ping(); }
 
   // clock & weather (paused during a derby so the race is pure)
   if (!G.derby && !shot) {
@@ -540,7 +560,7 @@ function updateFight(dt) {
   }
   const surgeFactor = f.surging > 0 ? 1.9 : 1;
   if (hold) {
-    f.tension += (30 + f.sp.str * 17) * surgeFactor / (rod().control * (buffOn('control') ? 1.45 : 1)) * dt * (leanPull ? 1.3 : 1);
+    f.tension += (30 + f.sp.str * 17) * surgeFactor / (rod().control * boat().control * (buffOn('control') ? 1.45 : 1)) * dt * (leanPull ? 1.3 : 1);
     const inGreen = f.tension >= 32 && f.tension <= 78;
     const reelRate = (46 + rod().power * 30) * (inGreen ? 1.45 : 0.8) * (leanPull ? 1.25 : 1)
       / (0.75 + f.sp.str * 0.45);
@@ -632,6 +652,12 @@ addEventListener('keydown', (e) => {
     if (k === 'Enter' && G.panel === 'derbyResult') G.panel = null;
     return;
   }
+  if (k === 'KeyF') {
+    G.sonar = !G.sonar;
+    say(G.sonar ? '📡 Sonar on — cast into the gold feeding frenzy for faster, rarer bites.'
+      : '📡 Sonar off.');
+    return;
+  }
   if (k === 'KeyJ') { G.panel = 'journal'; return; }
   if (k === 'KeyA' && G.phase === 'aim') { G.panel = 'aquarium'; return; }
   if (k === 'KeyC') { G.panel = 'galley'; return; }
@@ -688,7 +714,7 @@ function bar(x, y, w, h, frac, color, bg = 'rgba(8,59,76,0.25)') {
 }
 
 function drawAimPreview(tip) {
-  const speed = (520 + G.power * 620) * rod().power;
+  const speed = castSpeed();
   let x = tip.x; let y = tip.y;
   let vx = Math.cos(G.angle) * speed; let vy = Math.sin(G.angle) * speed;
   ctx.fillStyle = 'rgba(255,255,255,0.95)';
@@ -778,16 +804,165 @@ function drawLineAndBobber(tip) {
   }
   if (G.phase === 'fight' && G.fight) {
     const f = G.fight;
-    const size = clamp(74 + f.kg * 7, 84, 215);
+    const size = clamp(118 + f.kg * 13, 138, 305);
     const flash = f.surgeWarn > 0 && Math.sin(G.t * 18) > 0;
+    // churn ring on the surface above the fish, so the fight reads at a glance
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+    ctx.lineWidth = 3.5;
+    for (let i = 0; i < 2; i += 1) {
+      const r = 34 + ((G.t * 52 + i * 30) % 60);
+      ctx.beginPath(); ctx.ellipse(endX, WATER_Y + 8, r, r * 0.3, 0, 0, TAU); ctx.stroke();
+    }
     ctx.save();
-    if (flash) { ctx.shadowColor = '#ffd34d'; ctx.shadowBlur = 34; }
+    ctx.shadowColor = flash ? '#ffd34d' : 'rgba(255,255,255,0.85)';
+    ctx.shadowBlur = flash ? 40 : 18;
     drawFish(ctx, f.sp, endX, endY, size, -1, G.t * 1.7, { phase: f.thrash });
     ctx.restore();
+    // big readable name tag on the fish itself
+    const tag = `${f.sp.rarity >= 4 ? '★ ' : ''}${f.sp.name} · ${f.kg.toFixed(1)} kg`;
+    ctx.font = '900 19px "Trebuchet MS", system-ui, sans-serif';
+    const tw = ctx.measureText(tag).width + 30;
+    chip(clamp(endX - tw / 2, 356, W - tw - 196), Math.max(WATER_Y + 18, endY - size * f.sp.shape * 0.5 - 52),
+      tag, f.sp.rarity >= 4 ? 'rgba(224,138,0,0.95)' : 'rgba(8,59,76,0.88)', '#ffffff', 19, 36);
     if (f.surging > 0) {
       burst(endX + size * 0.3, WATER_Y + 6, 2, ['#ffffff', '#bdf3ff'], 150);
     }
   }
+}
+
+// Your boat, moored beside the dock. Tiers are bought in the shop and change
+// both the picture and the numbers (cast range, tension control, derby time).
+function drawBoat() {
+  const tier = save.boat || 0;
+  const b = BOATS[tier];
+  const cx = 462; const wy = WATER_Y + 36 + Math.sin(G.t * 1.8) * 3;
+  const hw = tier === 2 ? 108 : tier === 1 ? 92 : 76; // half hull width
+  // reflection / wake
+  ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+  ctx.lineWidth = 3;
+  for (let i = 0; i < 2; i += 1) {
+    ctx.beginPath();
+    ctx.ellipse(cx, wy + 26 + i * 10, hw * (0.9 + i * 0.22) + Math.sin(G.t * 2.4 + i) * 5, 9, 0, 0, TAU);
+    ctx.stroke();
+  }
+  if (tier >= 1) {
+    // mast + sail (furled stripe on the barge, full sail on the skiff)
+    ctx.strokeStyle = '#7a5230'; ctx.lineWidth = 6; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(cx, wy - 8); ctx.lineTo(cx, wy - 148); ctx.stroke();
+    ctx.fillStyle = '#fff8e1';
+    ctx.beginPath();
+    ctx.moveTo(cx + 5, wy - 144);
+    ctx.quadraticCurveTo(cx + 74, wy - 92, cx + 6, wy - 34);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = '#e0a83c'; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.fillStyle = '#ff5d8f';
+    ctx.beginPath();
+    ctx.moveTo(cx, wy - 148); ctx.lineTo(cx + 34, wy - 138); ctx.lineTo(cx, wy - 128);
+    ctx.closePath(); ctx.fill();
+  }
+  if (tier === 2) {
+    // lantern string from masthead to bow and stern
+    for (const endX of [cx - hw + 8, cx + hw - 8]) {
+      ctx.strokeStyle = 'rgba(90,70,48,0.8)'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, wy - 146);
+      ctx.quadraticCurveTo((cx + endX) / 2, wy - 92, endX, wy - 26);
+      ctx.stroke();
+      for (let i = 1; i <= 4; i += 1) {
+        const f = i / 5;
+        const lx = cx + (endX - cx) * f;
+        const ly = (wy - 146) + ((wy - 26) - (wy - 146)) * f + Math.sin(f * Math.PI) * 20;
+        ctx.fillStyle = ['#ffd34d', '#ff5d8f', '#7fe0f2', '#7cfc9b'][i % 4];
+        ctx.beginPath(); ctx.ellipse(lx, ly + 7, 6, 8, 0, 0, TAU); ctx.fill();
+        ctx.strokeStyle = 'rgba(90,70,48,0.7)'; ctx.lineWidth = 1.5; ctx.stroke();
+      }
+    }
+  }
+  // hull
+  const hull = tier === 2 ? '#8c2b4f' : tier === 1 ? '#0e7c86' : '#a06a38';
+  ctx.fillStyle = hull;
+  ctx.beginPath();
+  ctx.moveTo(cx - hw, wy - 22);
+  ctx.lineTo(cx + hw, wy - 22);
+  ctx.quadraticCurveTo(cx + hw * 0.82, wy + 24, cx + hw * 0.45, wy + 28);
+  ctx.lineTo(cx - hw * 0.45, wy + 28);
+  ctx.quadraticCurveTo(cx - hw * 0.82, wy + 24, cx - hw, wy - 22);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = tier === 2 ? '#ffd34d' : '#f2d492';
+  ctx.fillRect(cx - hw, wy - 26, hw * 2, 8);
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  ctx.font = '900 15px "Trebuchet MS", system-ui, sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(`${b.icon} ${b.name.toUpperCase()}`, cx, wy + 3);
+  if (tier === 0) {
+    ctx.strokeStyle = '#7a5230'; ctx.lineWidth = 5; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(cx - 30, wy - 24); ctx.lineTo(cx - 74, wy + 16); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx + 30, wy - 24); ctx.lineTo(cx + 74, wy + 16); ctx.stroke();
+  }
+}
+
+// Sonar fish-finder [F]: ping rings sweep the water from the dock, fish show
+// as rarity-coloured blips, and a gold feeding frenzy drifts along the
+// surface — land your lure inside it for faster bites and rarer fish.
+function drawSonar() {
+  if (!G.sonar || G.panel) return;
+  const ox = 356; const oy = WATER_Y + 42;
+  const phase = (G.t % 2.4) / 2.4;
+  ctx.save();
+  ctx.beginPath(); ctx.rect(300, WATER_Y, W - 300, H - WATER_Y - 52); ctx.clip();
+  for (let i = 0; i < 3; i += 1) {
+    const f = (phase + i / 3) % 1;
+    ctx.strokeStyle = `rgba(127,252,155,${0.34 * (1 - f)})`;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse(ox, oy, 60 + f * 880, (60 + f * 880) * 0.42, 0, 0, TAU);
+    ctx.stroke();
+  }
+  // blips brighten as the ping sweep passes over each fish
+  for (const a of G.ambient) {
+    const d = Math.hypot(a.x - ox, (a.y - oy) / 0.42);
+    const sweep = 60 + phase * 880;
+    const glow = clamp(1 - Math.abs(d - sweep) / 190, 0.18, 1);
+    ctx.save();
+    ctx.globalAlpha = 0.25 + glow * 0.75;
+    ctx.fillStyle = RARITY[a.sp.rarity].color;
+    ctx.beginPath(); ctx.arc(a.x, a.y - a.size * 0.34, 4.5 + a.size / 14, 0, TAU); ctx.fill();
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+  // the feeding frenzy itself: gold ring, jumping fish, big label
+  const hx = G.hotspot.x;
+  const inIt = G.hotspotHit && (G.phase === 'waiting' || G.phase === 'bite' || G.phase === 'fight');
+  ctx.save();
+  ctx.strokeStyle = inIt ? '#37c978' : '#ffd34d';
+  ctx.lineWidth = 4;
+  ctx.setLineDash([14, 9]);
+  ctx.lineDashOffset = -G.t * 36;
+  ctx.beginPath(); ctx.ellipse(hx, WATER_Y + 12, 110, 27, 0, 0, TAU); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+  ctx.lineWidth = 2.5;
+  for (let i = 0; i < 2; i += 1) {
+    const r = 30 + ((G.t * 46 + i * 36) % 72);
+    ctx.beginPath(); ctx.ellipse(hx, WATER_Y + 12, r, r * 0.26, 0, 0, TAU); ctx.stroke();
+  }
+  for (let i = 0; i < 4; i += 1) {
+    const jx = hx - 66 + i * 44 + Math.sin(G.t * 3 + i * 2) * 8;
+    const jy = WATER_Y - 6 - Math.abs(Math.sin(G.t * 2.6 + i * 1.7)) * 26;
+    ctx.fillStyle = '#ffd34d';
+    ctx.beginPath(); ctx.ellipse(jx, jy, 13, 6, -0.5, 0, TAU); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(jx - 12, jy + 2); ctx.lineTo(jx - 20, jy - 6); ctx.lineTo(jx - 19, jy + 7);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+  const label = inIt ? '🎯 IN THE FRENZY — rarer fish!' : '🐟 FEEDING FRENZY · cast here +luck';
+  ctx.font = '900 16px "Trebuchet MS", system-ui, sans-serif';
+  const lw = ctx.measureText(label).width + 28;
+  const rightLimit = G.phase === 'fight' ? 1088 : W - 14; // keep clear of the fight gauge
+  chip(clamp(hx - lw / 2, 356, rightLimit - lw), WATER_Y - 46, label,
+    inIt ? 'rgba(31,157,99,0.95)' : 'rgba(224,138,0,0.95)', '#ffffff', 16, 34);
 }
 
 function drawHud() {
@@ -922,15 +1097,17 @@ function drawHud() {
   ctx.fillRect(0, H - 52, W, 52);
   ctx.fillStyle = '#f2b705';
   ctx.fillRect(0, H - 52, W, 3);
-  text(ctx, '🧺 Creel:', 16, H - 26, 15, '#083b4c', 'left', 900);
-  let lx = 96;
+  const creelLabel = `🧺 Creel · ${G.dayCaught} caught today`;
+  text(ctx, creelLabel, 16, H - 26, 17, '#083b4c', 'left', 900);
+  ctx.font = '900 17px "Trebuchet MS", system-ui, sans-serif';
+  let lx = 16 + ctx.measureText(creelLabel).width + 14;
   if (G.log.length === 0) text(ctx, 'empty — the tide provides', lx, H - 26, 14, '#5a7b8c', 'left', 600);
   for (const e of G.log) {
-    lx += chip(lx, H - 41, `${e.sp.name} ${e.kg.toFixed(1)}kg +${e.value}🪙`,
-      e.sp.rarity >= 3 ? '#ffe9b0' : '#dff6ff', '#083b4c', 13) + 7;
-    if (lx > 600) break;
+    lx += chip(lx, H - 42, `${e.sp.name} ${e.kg.toFixed(1)}kg +${e.value}🪙`,
+      e.sp.rarity >= 3 ? '#ffe9b0' : '#dff6ff', '#083b4c', 14, 32) + 7;
+    if (lx > 560) break;
   }
-  text(ctx, 'SPACE cast/hook/reel · ease on surge · J tank A · galley C · B/G/T · M sound',
+  text(ctx, 'SPACE cast/hook/reel · sonar F · J journal · A tank · C galley · B shop · T derby',
     W - 16, H - 26, 13.5, '#33586b', 'right', 700);
 
   // contextual prompt pill
@@ -940,7 +1117,7 @@ function drawHud() {
     casting: '…',
     waiting: '👀 Watch the bobber — nibbles first, then the real bite. ↑↓ lure depth',
     bite: '‼ BITE — SPACE / CLICK NOW ‼',
-    fight: holding() ? 'Reeling… watch the tension!' : 'HOLD Space / mouse to reel · release to ease tension',
+    fight: holding() ? 'Reeling… keep tension in the green!' : 'HOLD to reel · release on the surge',
     catchcard: 'Space / click to cast again',
   };
   const prompt = prompts[G.phase];
@@ -1180,7 +1357,7 @@ function drawJournal() {
   panelShell(`📖 Fish Journal — ${journalCount()}/24 species`,
     `Best weights and counts persist between days.  Achievements ${save.achievements.length}/${ACHIEVEMENTS.length}: `
     + ACHIEVEMENTS.filter((a) => save.achievements.includes(a.id)).map((a) => a.icon).join(' '));
-  const gx = 150; const gy = 166; const cw = 158; const ch = 84;
+  const gx = 150; const gy = 162; const cw = 158; const ch = 79;
   SPECIES.forEach((sp, i) => {
     const col = i % 6; const row = Math.floor(i / 6);
     const x = gx + col * (cw + 8); const y = gy + row * (ch + 7);
@@ -1226,29 +1403,29 @@ function drawJournal() {
 }
 
 function shopColumn(x, title, items, current, buy) {
-  text(ctx, title, x + 150, 186, 20, '#0e6b7a', 'center', 900);
+  text(ctx, title, x + 150, 184, 20, '#0e6b7a', 'center', 900);
   items.forEach((it, i) => {
-    const y = 206 + i * 84;
+    const y = 202 + i * 75;
     const owned = i <= current;
     const equipped = i === current;
-    roundRect(ctx, x, y, 300, 76, 13);
+    roundRect(ctx, x, y, 300, 68, 13);
     ctx.fillStyle = equipped ? '#fff3c4' : '#f4faf8';
     ctx.fill();
     ctx.strokeStyle = equipped ? '#e08a00' : '#b9d9de';
     ctx.lineWidth = equipped ? 3.5 : 2; ctx.stroke();
-    text(ctx, `${it.icon ? `${it.icon} ` : ''}${it.name}`, x + 16, y + 22, 17.5, '#083b4c', 'left', 900);
-    text(ctx, it.note, x + 16, y + 44, 13, '#5a7b8c', 'left', 700);
-    if (equipped) chip(x + 16, y + 52, 'EQUIPPED', '#37c978', '#ffffff', 11, 20);
-    else if (owned) button(x + 200, y + 44, 84, 28, 'Equip', () => buy(i), { size: 13.5 });
+    text(ctx, `${it.icon ? `${it.icon} ` : ''}${it.name}`, x + 16, y + 20, 17.5, '#083b4c', 'left', 900);
+    text(ctx, it.note, x + 16, y + 41, 13, '#5a7b8c', 'left', 700);
+    if (equipped) chip(x + 16, y + 46, 'EQUIPPED', '#37c978', '#ffffff', 11, 19);
+    else if (owned) button(x + 200, y + 38, 84, 27, 'Equip', () => buy(i), { size: 13.5 });
     else {
       const afford = save.coins >= it.price;
-      button(x + 180, y + 44, 104, 28, `🪙 ${fmt(it.price)}`, () => buy(i),
+      button(x + 180, y + 38, 104, 27, `🪙 ${fmt(it.price)}`, () => buy(i),
         { size: 14, disabled: !afford, fill: '#ffd34d' });
     }
   });
 }
 function drawShop() {
-  panelShell('🛒 Tackle Shop', `Coins 🪙 ${fmt(save.coins)} — better gear casts farther, bites faster, and forgives surges.`);
+  panelShell('🛒 Tackle Shop & Boat', `Coins 🪙 ${fmt(save.coins)} — better gear casts farther, bites faster, and forgives surges. Your boat waits by the dock.`);
   const buy = (kind) => (i) => {
     const items = kind === 'rod' ? RODS : kind === 'bait' ? BAITS : LINES;
     if (i > save[kind]) {
@@ -1264,6 +1441,29 @@ function drawShop() {
   shopColumn(152, '🎣 RODS · cast + control', RODS, save.rod, buy('rod'));
   shopColumn(490, '🦐 BAITS · bites + luck', BAITS, save.bait, buy('bait'));
   shopColumn(828, '🧵 LINES · strain armour', LINES.slice(0, 3), save.line, buy('line'));
+  // boat upgrade row: your boat is moored by the dock, upgrades show there
+  const by = 506;
+  roundRect(ctx, 152, by, 976, 38, 13);
+  ctx.fillStyle = '#e3f4ff'; ctx.fill();
+  ctx.strokeStyle = '#2f7fd0'; ctx.lineWidth = 2.5; ctx.stroke();
+  const curBoat = boat();
+  const nextBoat = BOATS[(save.boat || 0) + 1];
+  text(ctx, `⛵ BOAT · ${curBoat.icon} ${curBoat.name}`, 172, by + 20, 16.5, '#083b4c', 'left', 900);
+  text(ctx, nextBoat ? `next: ${nextBoat.icon} ${nextBoat.name} — ${nextBoat.note}` : 'the finest boat on the harbour 🏆',
+    470, by + 20, 14.5, '#33586b', 'left', 700);
+  if (nextBoat) {
+    button(958, by + 5, 154, 29, `Upgrade 🪙 ${fmt(nextBoat.price)}`, () => {
+      if (save.coins < nextBoat.price) { say('Not enough coins for that boat yet.'); return; }
+      save.coins -= nextBoat.price;
+      save.boat = (save.boat || 0) + 1;
+      toast(`⛵ ${nextBoat.name}!`, `${nextBoat.note} — she is moored by the dock`, '#2f7fd0');
+      sfx.buy();
+      if (save.boat >= 2) award('captain');
+      persist();
+    }, { fill: '#ffd34d', size: 14.5, disabled: save.coins < nextBoat.price });
+  } else {
+    chip(978, by + 5, 'MAX TIER', '#37c978', '#ffffff', 13, 29);
+  }
   // outfit customiser strip
   const oy = 552;
   roundRect(ctx, 152, oy, 976, 66, 14);
@@ -1326,31 +1526,31 @@ function drawMap() {
 }
 
 function drawHelp() {
-  panelShell('🎣 How to fish the Gilded Tide', 'A complete day: cast far, read the water, hook on time, reel with judgement.');
+  panelShell('🎣 How to fish the Gilded Tide', 'Cast far, read the water, hook on time, reel with judgement. F sonar · J journal · A tank · C galley · B shop · T derby.');
   const lines = [
     ['🎯 AIM & CAST', 'Mouse or ←→ aims (dotted arc + landing ring). HOLD Space / mouse to charge power, release to cast. Far DEEP water and a deep lure (↑↓ while waiting) raise rare-fish luck.'],
     ['👀 THE BITE', 'Nibbles (… and ripples) are warnings. On the red ! you have a heartbeat: SPACE / click to hook. Hook inside the first blink for a PERFECT hook — the fish starts tired.'],
     ['💪 THE FIGHT', 'HOLD to reel, release to ease. Keep tension in the green SAFE band to reel 45% faster. When the fish flashes ⚠ it is about to SURGE: release or the line strains. → pulls harder, ← eases faster. A tired fish (purple bar empty) comes quietly.'],
     ['🗺 SPOTS & TIME', 'Four waters, six species each (G / keys 1–4). Dawn and dusk, warm rain and Golden Hour all bend bite rate and luck. The day ends at 6:30 PM with a rated summary.'],
     ['🛒 GEAR & CONTRACTS', 'Rods cast farther and steady tension; baits bite faster and lure rarities; lines forgive strain (B). Harbour contracts (left) pay coins for catches, weight, combos and perfect hooks.'],
-    ['🏁 DERBY & LEGEND', 'T starts a 90-second weight derby against five rival anglers. Rare catches fill the ✦ Legend meter — at 100% the Gilded Leviathan itself takes your lure. Ease off on every surge.'],
+    ['📡 SONAR & FRENZY', 'The sonar fish-finder (F toggles) pings the water: fish show as rarity-coloured blips, and a gold FEEDING FRENZY drifts along the surface. Land your lure inside the ring for 50% faster bites and much rarer fish.'],
+    ['🏁 DERBY & LEGEND', 'T starts a timed weight derby against five rival anglers (the Festival Barge adds 15 seconds). Rare catches fill the ✦ Legend meter — at 100% the Gilded Leviathan itself takes your lure. Ease off on every surge.'],
     ['🪸 TANK & GALLEY', 'Every landed species moves into your tidepool aquarium (A, or click the dock tank) — feed it for luck. Landed fish also stock the galley pantry (C): cook dishes for bite/luck/control/coin buffs; the Festival Platter sets off fireworks.'],
-    ['⌨ KEYS', 'J journal · A aquarium · C galley · B shop+outfit · G spots · T derby · H/P help+pause · M mute · Esc close. Progress saves automatically.'],
   ];
   lines.forEach(([head, body], i) => {
-    const y = 190 + i * 58;
-    text(ctx, head, 156, y, 17, '#0e6b7a', 'left', 900);
+    const y = 190 + i * 53;
+    text(ctx, head, 156, y, 16, '#0e6b7a', 'left', 900);
     // simple word wrap
     const words = body.split(' ');
-    let line = ''; let ly = y + 24;
-    ctx.font = '600 15px "Trebuchet MS", system-ui, sans-serif';
+    let line = ''; let ly = y + 21;
+    ctx.font = '600 13.5px "Trebuchet MS", system-ui, sans-serif';
     for (const word of words) {
-      if (ctx.measureText(`${line} ${word}`).width > 950) {
-        text(ctx, line, 156, ly, 15, '#33586b', 'left', 600);
-        line = word; ly += 20;
+      if (ctx.measureText(`${line} ${word}`).width > 960) {
+        text(ctx, line, 156, ly, 13.5, '#33586b', 'left', 600);
+        line = word; ly += 17;
       } else line = line ? `${line} ${word}` : word;
     }
-    if (line) text(ctx, line, 156, ly, 15, '#33586b', 'left', 600);
+    if (line) text(ctx, line, 156, ly, 13.5, '#33586b', 'left', 600);
   });
 }
 
@@ -1437,14 +1637,16 @@ function draw() {
   if (legendSp) {
     const lx = G.phase === 'fight' ? 352 + G.fight.dist : (G.bobber ? G.bobber.x : 900);
     const glow = ctx.createRadialGradient(lx, WATER_Y + 120, 20, lx, WATER_Y + 120, 340);
-    glow.addColorStop(0, 'rgba(255,205,60,0.5)');
+    glow.addColorStop(0, 'rgba(255,205,60,0.3)');
     glow.addColorStop(1, 'rgba(255,205,60,0)');
     ctx.fillStyle = glow;
     ctx.fillRect(lx - 340, WATER_Y - 60, 680, 430);
-    drawFish(ctx, legendSp, lx + Math.sin(G.t * 0.9) * 26, WATER_Y + 168, 430, -1, G.t * 0.8,
-      { alpha: 0.3 });
-    text(ctx, '★ LEGENDARY PRESENCE ★', lx, WATER_Y + 296, 17, 'rgba(255,233,176,0.95)', 'center', 900);
+    drawFish(ctx, legendSp, lx + Math.sin(G.t * 0.9) * 26, WATER_Y + 190, 305, -1, G.t * 0.8,
+      { alpha: 0.15 });
+    text(ctx, '★ LEGENDARY PRESENCE ★', lx, WATER_Y + 282, 15, 'rgba(255,233,176,0.9)', 'center', 900);
   }
+  drawBoat();
+  drawSonar();
   const fightBend = G.phase === 'fight' && G.fight ? clamp(G.fight.tension / 100, 0, 1) : 0;
   const tipRaw = drawDockAndFisher(ctx, G.t, G.angle, fightBend,
     G.phase === 'fight' && holding(), rod().color, {
@@ -1493,8 +1695,10 @@ function stageJournal(count) {
   });
 }
 function stageShot(name) {
+  // One clean system per screenshot: no derby board, ticker, buffs or
+  // fireworks piled onto the cover — the fight itself is the picture.
   save.coins = 1640;
-  save.rod = 2; save.bait = 2; save.line = 1;
+  save.rod = 2; save.bait = 2; save.line = 1; save.boat = 2;
   save.unlocked = [true, true, true, true];
   save.totalCaught = 47;
   save.bestDay = 2840;
@@ -1502,11 +1706,14 @@ function stageShot(name) {
   save.pantry = [7, 5, 3, 1, 1];
   save.cooked = 6;
   save.outfit = { hat: 2, coat: 1, scarf: 3 };
-  G.buffs = { luck: 84, coins: 121 };
+  G.buffs = {};
   G.day = 4;
   G.score = 1960;
+  G.dayCaught = 12; G.dayKg = 31.6; G.dayCoins = 1180;
   G.combo = 6; G.bestCombo = 6;
   G.legendMeter = 82;
+  G.sonar = true;
+  G.hotspot = { x: 1015, dir: 1 };
   G.quests = [
     { kind: 'rare', icon: '💎', goal: 2, reward: 240, progress: 1, label: 'Catch 2 Rare+ fish' },
     { kind: 'weight', icon: '⚖', goal: 12, reward: 150, progress: 8.4, label: 'Land 12 kg total' },
@@ -1516,40 +1723,26 @@ function stageShot(name) {
     { sp: speciesById('bluetanglet'), kg: 2.1, value: 118 },
     { sp: speciesById('clownband'), kg: 0.7, value: 36 },
     { sp: speciesById('parrotwrasse'), kg: 2.4, value: 58 },
-    { sp: speciesById('coralchub'), kg: 1.1, value: 21 },
   ];
   if (name === 'cover') {
-    G.spot = 1; G.minutes = 1035; G.weather = 3;
+    // Bright mid-morning, one big legendary fish mid-fight on a taut line,
+    // festival barge moored by the dock, sonar frenzy ring on the water,
+    // catch counter and creel log along the bottom.
+    G.spot = 1; G.minutes = 575; G.weather = 0;
     stageJournal(15);
     spawnAmbient();
-    G.derby = {
-      timeLeft: 47, kg: 9.6,
-      rivals: DERBY_RIVALS.map((r, i) => ({ ...r, kg: [8.2, 6.7, 4.9, 10.4, 7.5][i] })),
-    };
     const sp = speciesById('reefqueen');
     G.phase = 'fight';
     G.angle = -0.62;
-    G.bobber = { x: 940, y: WATER_Y, landed: true };
+    G.bobber = { x: 822, y: WATER_Y, landed: true };
     G.fight = {
-      sp, kg: 7.8, boss: false, perfect: true, dist: 520, startDist: 760,
-      tension: 64, stamina: 0.72, maxStamina: 1.42, integrity: 88,
+      sp, kg: 7.8, boss: false, perfect: true, dist: 470, startDist: 760,
+      tension: 58, stamina: 0.72, maxStamina: 1.42, integrity: 92,
       surgeIn: 9, surgeWarn: 0.6, surging: 0, thrash: 1.3,
     };
-    G.ticker = [
-      '🦜 Captain Rue landed a Lioncrown · +3.1 kg',
-      '🦩 Marina landed a Blue Tanglet · +2.4 kg',
-      '🦊 Suki landed a Parrot Wrasse · +1.8 kg',
-    ];
-    launchFireworks(3);
-    G.fireworks.forEach((pt, i) => {
-      pt.x += pt.vx * 0.55; pt.y += pt.vy * 0.55 + 20; pt.ttl = 1.5; pt.max = 1.8;
-      void i;
-    });
-    G.message = '★ LEGENDARY Reef Queen on the line — she is about to surge!';
-    G.messageTimer = 99;
-    floater(872, 238, '⚠ it is about to run…', '#e08a00', 28);
-    burst(872, WATER_Y + 4, 26, ['#ffffff', '#bdf3ff', '#ffd34d'], 200, 420);
-    G.particles.forEach((p) => { p.ttl = 1.2; p.max = 1.2; });
+    floater(648, 226, '⚠ it is about to run…', '#e08a00', 30);
+    burst(822, WATER_Y + 4, 26, ['#ffffff', '#bdf3ff', '#ffd34d'], 200, 420);
+    G.particles.forEach((pt) => { pt.ttl = 1.2; pt.max = 1.2; });
   } else if (name === 'journal') {
     G.spot = 0; G.minutes = 560; G.weather = 0;
     stageJournal(21);
@@ -1558,12 +1751,12 @@ function stageShot(name) {
     G.panel = 'journal';
   } else if (name === 'shop') {
     G.spot = 2; G.minutes = 700; G.weather = 1;
-    save.rod = 1; save.bait = 1; save.line = 0;
+    save.boat = 1; // Sail Skiff owned, Festival Barge upgrade on offer
     stageJournal(13);
     spawnAmbient();
     G.panel = 'shop';
   } else if (name === 'summary') {
-    G.spot = 3; G.minutes = 1095; G.weather = 3;
+    G.spot = 1; G.minutes = 1095; G.weather = 3;
     stageJournal(21);
     save.journal[BOSS.id] = { n: 1, best: 31.4 };
     spawnAmbient();
@@ -1573,10 +1766,6 @@ function stageShot(name) {
       rating: dayRating(3120), species: 21,
     };
     G.panel = 'summary';
-    launchFireworks(4);
-    G.fireworks.forEach((pt) => {
-      pt.x += pt.vx * 0.5; pt.y += pt.vy * 0.5 + 16; pt.ttl = 1.5; pt.max = 1.8;
-    });
   }
   G.t = 12.5;
 }
@@ -1595,5 +1784,5 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 if (!shot) {
-  say('Dawn on the pier. Aim, hold Space to charge, release to cast!');
+  say('Dawn on the pier. Aim, hold Space to charge, release to cast — the gold ring is a feeding frenzy!');
 }
