@@ -1,9 +1,11 @@
 // Gilded Tide — a golden-hour fishing game built for make.fun's best-fishing-game contest.
 // The loop is cast, wait for the bite, then work the tension-reel minigame to land the fish
-// without snapping the line. It ships 24 species across 4 fishing spots, a timed derby mode
-// with a live rival ticker, a tidepool aquarium housing every species you land, a galley
-// that cooks your catch into timed buffs, festival bunting and fireworks, an outfit
-// customiser, legendary-encounter staging, and a catch journal with species detail cards. This
+// without snapping the line. It ships 24 species across 4 fishing spots, a sonar fish-finder
+// whose drifting feeding frenzy rewards accurate casts, an upgradeable boat moored by the
+// dock, a timed derby mode with a live rival ticker, a tidepool aquarium housing every
+// species you land, a galley that cooks your catch into timed buffs, festival bunting and
+// fireworks, an outfit customiser, legendary-encounter staging, and a catch journal with
+// species detail cards. This
 // entrypoint hands the static game/ folder in: it copies game/ and screenshots/ to the output
 // directory and writes dossier.json for the judge, exactly as the kit below describes.
 //
