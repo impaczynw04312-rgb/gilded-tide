@@ -17,6 +17,14 @@ export const LINES = [
   { name: 'Titan Line', price: 1000, strength: 1.8, note: 'Nearly unbreakable' },
 ];
 
+// Boat tiers, bought in the shop and moored beside the dock where you can see
+// them: cast range, tension control, and extra derby seconds at the top tier.
+export const BOATS = [
+  { name: 'Rowboat', price: 0, cast: 1.0, control: 1.0, derby: 0, icon: '🛶', note: 'It floats. Mostly.' },
+  { name: 'Sail Skiff', price: 600, cast: 1.08, control: 1.1, derby: 0, icon: '⛵', note: '+cast range, steadier tension' },
+  { name: 'Festival Barge', price: 1600, cast: 1.16, control: 1.2, derby: 15, icon: '🚢', note: '+cast, +control, +15s derby, lanterns' },
+];
+
 // Harbour contracts: three on the board at once, refreshed as they complete.
 export const QUEST_TEMPLATES = [
   { kind: 'catch', label: (q) => `Catch ${q.goal} fish`, goal: [3, 5, 8], reward: [60, 110, 190], icon: '🎣' },
@@ -53,6 +61,8 @@ export const ACHIEVEMENTS = [
   { id: 'tank12', name: 'Tidepool Keeper', desc: 'House 12 species in the aquarium', icon: '🪸' },
   { id: 'festival', name: 'Festival Star', desc: 'Serve the Festival Platter', icon: '🎆' },
   { id: 'stylist', name: 'Sharp Angler', desc: 'Restyle your outfit in the shop', icon: '🧣' },
+  { id: 'frenzy', name: 'Frenzy Finder', desc: 'Land a fish from a sonar feeding frenzy', icon: '📡' },
+  { id: 'captain', name: 'Festival Captain', desc: 'Own the Festival Barge', icon: '🚢' },
 ];
 
 export const DERBY_RIVALS = [
