@@ -65,5 +65,6 @@ export const sfx = {
   },
   unlock() { [440, 587, 880].forEach((f, i) => tone(f, 0.22, 'sine', 0.13, null, i * 0.11)); },
   click() { tone(700, 0.06, 'triangle', 0.07); },
+  ping() { tone(1560, 0.22, 'sine', 0.05, 1180); },
   derby() { [784, 784, 784, 1046].forEach((f, i) => tone(f, 0.18, 'square', 0.06, null, i * 0.14)); },
 };
